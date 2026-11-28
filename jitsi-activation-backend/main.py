@@ -131,6 +131,9 @@ class Config:
         # heartbeat_grace_minutes: how fresh a meeting_sessions heartbeat must
         #   be to count as "someone is in a meeting right now" - same
         #   predicate the transcript-worker uses before firing /stop-jitsi.
+        #   MUST match the INTERVAL in public.meeting_session_status, the one
+        #   place liveness is defined for every other reader (issue #67,
+        #   main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql).
         # poll_write_interval_seconds: throttle for the activity upsert done
         #   on every /start-jitsi poll (frontend polls every ~5s; one write
         #   per minute per instance is plenty of resolution for a 30-min
@@ -453,6 +456,13 @@ def has_active_meeting(within_minutes: float) -> Optional[bool]:
     Same predicate transcript-worker's SupabaseStore.hasActiveSession uses
     before firing /stop-jitsi. Raises on Supabase failure; callers must treat
     "cannot read" as unknown and fail safe.
+
+    `within_minutes` is VM_HEARTBEAT_GRACE_MINUTES (default 3) and must stay
+    equal to the INTERVAL in public.meeting_session_status -- the single
+    definition of "live" for every other reader (issue #67,
+    main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql).
+    This is a money path, so it keeps its own visible predicate rather than
+    reading that view: a browser heartbeat is a hint, not proof.
     """
     headers = _supabase_headers()
     if not headers:

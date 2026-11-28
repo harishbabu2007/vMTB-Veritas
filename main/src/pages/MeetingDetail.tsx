@@ -17,6 +17,8 @@ interface MeetingSession {
   total_duration_seconds: number | null;
   max_participants: number;
   status: 'active' | 'ended';
+  /** From the meeting_session_status view: the shared live/stale/ended call. */
+  effective_status: 'live' | 'stale' | 'ended';
 }
 
 interface MomData {
@@ -80,8 +82,12 @@ export function MeetingDetail() {
     if (!meetingId || !mtbId) return;
 
     try {
+      // meeting_session_status carries effective_status (live/stale/ended)
+      // computed once in SQL from the shared 3-minute heartbeat cut-off --
+      // issue #67: this page used to read status='active' alone and showed
+      // "Meeting in progress" on a ghost row forever.
       const { data: sessionData, error: sessionError } = await supabase
-        .from('meeting_sessions')
+        .from('meeting_session_status')
         .select('*')
         .eq('id', meetingId)
         .eq('mtb_id', mtbId)
@@ -131,12 +137,15 @@ export function MeetingDetail() {
   // Poll while MoM is generating, or while no transcript row is visible yet
   // and the meeting is recent (the PENDING row can appear after mount —
   // previously `if (!transcript) return` meant we never started polling).
+  // "Recent" means effective_status === 'live' (shared SQL definition) or
+  // ended within the last 15 minutes: a stale row must not keep this page
+  // polling forever (issue #67).
   useEffect(() => {
     const status = transcript?.status?.toLowerCase();
     const isGenerating = status === 'pending' || status === 'processing';
     const sessionEndedMs = session?.ended_at ? Date.parse(session.ended_at) : null;
     const recentlyActive =
-      session?.status === 'active' ||
+      session?.effective_status === 'live' ||
       (sessionEndedMs !== null && Date.now() - sessionEndedMs < 15 * 60_000);
     const shouldPoll = isGenerating || (!transcript && recentlyActive);
     if (!shouldPoll) return;
@@ -144,7 +153,7 @@ export function MeetingDetail() {
       void fetchData();
     }, MOM_REFRESH_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [transcript?.status, transcript, session?.status, session?.ended_at, fetchData]);
+  }, [transcript?.status, transcript, session?.effective_status, session?.ended_at, fetchData]);
 
   if (loading) {
     return (
@@ -222,7 +231,11 @@ export function MeetingDetail() {
               </div>
             </div>
           </div>
-          {session.status === 'active' && (
+          {/* Only a LIVE session gets the pulsing dot. effective_status is
+              computed in SQL from the shared heartbeat cut-off, so a stale
+              row (every tab gone) reads 'stale' here and never shows
+              "Meeting in progress" -- issue #67. */}
+          {session.effective_status === 'live' && (
             <div className="mt-4 flex items-center gap-2">
               <span className="w-2 h-2 bg-success-solid rounded-full animate-pulse" />
               <span className="text-sm font-medium text-success">Meeting in progress</span>

@@ -11,6 +11,8 @@ export interface MeetingHistoryItem {
   total_duration_seconds: number | null;
   max_participants: number;
   status: 'active' | 'ended';
+  /** Shared liveness call from the meeting_session_status view (issue #67). */
+  effective_status: 'live' | 'stale' | 'ended';
   mom_status: 'none' | 'pending' | 'processing' | 'completed' | 'failed';
   mom_data: {
     summary: string;
@@ -41,6 +43,7 @@ interface SessionRow {
   total_duration_seconds: number | null;
   max_participants: number;
   status: 'active' | 'ended';
+  effective_status: 'live' | 'stale' | 'ended';
 }
 
 export function useMeetingHistory(mtbId: string | undefined) {
@@ -63,9 +66,13 @@ export function useMeetingHistory(mtbId: string | undefined) {
     }
 
     try {
+      // meeting_session_status = meeting_sessions plus effective_status
+      // (live/stale/ended), computed once in SQL from the shared 3-minute
+      // heartbeat cut-off -- issue #67. This list used to read status='active'
+      // alone, so a ghost row kept "polling for a meeting" alive forever.
       const { data: sessions, error: sessionsError } = await supabase
-        .from('meeting_sessions')
-        .select('id, room_name, started_at, ended_at, total_duration_seconds, max_participants, status')
+        .from('meeting_session_status')
+        .select('id, room_name, started_at, ended_at, total_duration_seconds, max_participants, status, effective_status')
         .eq('mtb_id', mtbId)
         .order('started_at', { ascending: false });
 
@@ -113,6 +120,7 @@ export function useMeetingHistory(mtbId: string | undefined) {
           total_duration_seconds: session.total_duration_seconds,
           max_participants: session.max_participants,
           status: session.status,
+          effective_status: session.effective_status,
           mom_status,
           mom_data,
           error_message,
@@ -135,14 +143,16 @@ export function useMeetingHistory(mtbId: string | undefined) {
     void fetchHistory();
   }, [fetchHistory]);
 
-  // Keep badges live: poll while any MoM is still generating or a meeting
-  // is still active (a PENDING row can appear mid-meeting).
+  // Keep badges live: poll while any MoM is still generating or a meeting is
+  // still LIVE (a PENDING row can appear mid-meeting). effective_status is the
+  // shared live/stale/ended call, so a stale row stops the polling instead of
+  // keeping it alive forever (issue #67).
   useEffect(() => {
     const needsPoll = meetings.some(
       (m) =>
         m.mom_status === 'pending' ||
         m.mom_status === 'processing' ||
-        m.status === 'active',
+        m.effective_status === 'live',
     );
     if (!needsPoll) return;
     const interval = setInterval(() => {

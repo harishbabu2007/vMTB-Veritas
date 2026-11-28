@@ -125,6 +125,15 @@ export class SupabaseStore {
    * True when any analytics session (written by jitsi-frontend) has sent a
    * heartbeat recently - i.e. someone is in a meeting right now. Used as the
    * safety valve before tearing the Jitsi VM down.
+   *
+   * The cut-off is `withinMinutes` (VM_ACTIVE_GRACE_MINUTES in worker.ts,
+   * 3). It must stay equal to the INTERVAL baked into
+   * public.meeting_session_status - the one place liveness is defined for
+   * every other reader (issue #67,
+   * main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql).
+   * This query deliberately does not read that view: the worker is a money
+   * path and keeps its own, visible, fail-closed predicate - a browser
+   * heartbeat is a hint, not proof.
    */
   async hasActiveSession(withinMinutes = 3): Promise<boolean> {
     const cutoff = new Date(Date.now() - withinMinutes * 60_000).toISOString();

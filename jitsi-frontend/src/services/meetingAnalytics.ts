@@ -2,31 +2,46 @@ import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
 
 /**
  * Meeting Analytics Service - Correct Flow
- * 
- * PRINCIPLES:
- * 1. Frontend ONLY creates/updates its OWN records
- * 2. Frontend NEVER closes/modifies other meetings
- * 3. Stale meetings are IGNORED (filtered out), not closed
- * 4. Meeting is marked 'ended' ONLY when user explicitly leaves via Jitsi event
- * 5. Frontend writes NO meeting_participants rows at all
- * 
- * FLOW:
- * 1. User joins → Check for recent active session (heartbeat < 2 min old)
- *    - Found? Join that session
- *    - Not found? Create NEW session (ignore stale ones)
- * 2. While in meeting → Send heartbeat every 30s
- * 3. User leaves (Jitsi event) → Mark session as 'ended'
- * 4. User closes tab → Heartbeat stops, session stays 'active' but becomes stale
- *    → Next join will ignore it and create new session
  *
- * SCOPE: meeting_sessions only. Participant rows are written server-side by the
+ * PRINCIPLES:
+ * 1. Frontend ONLY creates/updates its OWN records: its own participant row's
+ *    leave/heartbeat columns, and the shared session's heartbeat.
+ * 2. Frontend NEVER closes/modifies other meetings' rows, and never closes a
+ *    session somebody else is still in.
+ * 3. "Is this meeting live?" is defined ONCE, in SQL: the
+ *    meeting_session_status view (3-minute heartbeat cutoff), see
+ *    main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql.
+ *    Readers ask for effective_status = 'live' instead of re-deriving it.
+ * 4. The session ends when NOBODY is left, not when somebody leaves (issue
+ *    #67: one participant's leave used to set status='ended' for the whole
+ *    room, which split the meeting in two when someone joined late).
+ * 5. Stale sessions (every tab died without a clean leave) are closed by the
+ *    server-side reaper, never by this file.
+ *
+ * FLOW:
+ * 1. User joins → look for a session with effective_status 'live'
+ *    - Found? Join that session
+ *    - Not found? Create NEW session (stale ones are left alone; the reaper
+ *      closes them)
+ * 2. While in meeting → heartbeat every 30s on the session AND on our own
+ *    participant row (that row is written server-side on join; we only ever
+ *    update its heartbeat and leave columns)
+ * 3. User leaves (Jitsi event) or closes the tab → mark OUR participant row
+ *    left, then end the session only if no other participant row is still
+ *    open and fresh
+ * 4. Tab dies without any of the above → heartbeats stop, and within the
+ *    3-minute cutoff the server marks the session 'ended'
+ *
+ * SCOPE: meeting_sessions (its heartbeat and, when the room empties, its end)
+ * plus the leave/heartbeat columns of OUR OWN meeting_participants row. Rows
+ * themselves are written server-side by the
  * meeting_participant_identity Edge Function once it verifies this participant's
  * join ticket against profiles -- see services/meetingIdentity.ts. Writing them
  * from here was both a trust problem (the prejoin display name is whatever the
  * user typed, and it was being labelled a speaker on a clinical transcript) and
  * a duplication problem (every browser in the room inserted a row for everyone
  * else it saw). Remote participants are now counted for max_participants and
- * nothing more.
+ * nothing more -- their row is theirs to heartbeat and to close.
  */
 
 export interface MeetingSession {
@@ -38,6 +53,8 @@ export interface MeetingSession {
   total_duration_seconds: number | null;
   max_participants: number;
   status: 'active' | 'ended';
+  /** From the meeting_session_status view; the one definition of liveness. */
+  effective_status?: 'live' | 'stale' | 'ended';
   last_heartbeat: string;
 }
 
@@ -48,6 +65,7 @@ export interface MeetingParticipant {
   display_name: string | null;
   joined_at: string;
   left_at: string | null;
+  last_heartbeat: string;
   duration_seconds: number | null;
   left_reason: string | null;
 }
@@ -61,8 +79,12 @@ export interface MeetingParams {
 // Heartbeat interval - send heartbeat every 30 seconds
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 
-// Stale threshold - session is considered stale if no heartbeat for 2 minutes
-const STALE_THRESHOLD_MINUTES = 2;
+// Liveness cut-off. MUST match the INTERVAL in public.meeting_session_status
+// (main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql),
+// which is the single definition of live/stale/ended for every reader -- and
+// the VM grace values VM_ACTIVE_GRACE_MINUTES / VM_HEARTBEAT_GRACE_MINUTES.
+// 3 minutes = 6 missed heartbeats.
+const LIVENESS_CUTOFF_MINUTES = 3;
 
 export class MeetingAnalyticsService {
   private supabase = getSupabaseClient();
@@ -106,9 +128,11 @@ export class MeetingAnalyticsService {
 
     // Set up visibility change handler (for extra heartbeat when tab becomes hidden)
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    // Tab close / refresh without a clean Jitsi leave: best-effort mark the
-    // session ended so the transcript-worker's VM stop guard doesn't see a
-    // ghost status='active' row for the full 3-minute heartbeat grace.
+    // Tab close / refresh without a clean Jitsi leave: best-effort close of
+    // our own participant row and of the session if we were the last one, so
+    // the transcript-worker's VM stop guard doesn't have to wait out the
+    // 3-minute heartbeat grace on a ghost status='active' row. Anything this
+    // misses is closed server-side by _expire_stale_meeting_sessions().
     window.addEventListener('pagehide', this.handlePageHide);
 
     this.isTracking = true;
@@ -158,25 +182,22 @@ export class MeetingAnalyticsService {
   }
 
   /**
-   * Get existing recent session OR create a new one
-   * Key: Only consider sessions with recent heartbeat (not stale)
+   * Get existing recent session OR create a new one.
+   * "Recent" is not decided here: the meeting_session_status view already
+   * computes effective_status from the shared 3-minute cut-off, and we join
+   * only a row it calls 'live'.
    */
   private async getOrCreateMeetingSession(): Promise<void> {
     if (!this.supabase || !this.params) return;
 
     try {
-      // Calculate threshold: only sessions with heartbeat newer than this are "active"
-      const recentThreshold = new Date(Date.now() - STALE_THRESHOLD_MINUTES * 60 * 1000).toISOString();
-      
-      // Debug logging removed for security (F9)
-      
-      // Query for RECENT active session only
+      // Query for a LIVE session only (status='active' AND heartbeat fresh).
+      // Stale rows come back as 'stale' and are therefore never matched.
       const { data: existingSession, error: fetchError } = await this.supabase
-        .from('meeting_sessions')
+        .from('meeting_session_status')
         .select('*')
         .eq('room_name', this.params.roomName)
-        .eq('status', 'active')
-        .gte('last_heartbeat', recentThreshold)  // ONLY recent heartbeats
+        .eq('effective_status', 'live')
         .order('started_at', { ascending: false })
         .limit(1)
         .maybeSingle();  // Returns null if not found, no error
@@ -252,21 +273,43 @@ export class MeetingAnalyticsService {
   }
 
   /**
-   * Send a heartbeat update
+   * Send a heartbeat update: the shared session row (so every reader sees the
+   * room is alive) and our own participant row (so "is anybody still here?"
+   * can be answered when somebody leaves -- issue #67).
+   *
+   * The participant row was inserted server-side on join, so this browser only
+   * knows its (session, participant) key: a filtered UPDATE is enough, no read
+   * needed, and it can only ever touch the row that is still open for THIS
+   * participant id.
    */
   private async sendHeartbeat(): Promise<void> {
     if (!this.supabase || !this.meetingSessionId || this.hasEnded) return;
 
     try {
+      const now = new Date().toISOString();
+
       const { error } = await this.supabase
         .from('meeting_sessions')
-        .update({ last_heartbeat: new Date().toISOString() })
+        .update({ last_heartbeat: now })
         .eq('id', this.meetingSessionId);
 
       if (error) {
         console.error('[ANALYTICS] Heartbeat error:', error.message);
       } else {
         // Debug logging removed for security (F9)
+      }
+
+      if (this.currentParticipantId) {
+        const { error: participantError } = await this.supabase
+          .from('meeting_participants')
+          .update({ last_heartbeat: now })
+          .eq('meeting_session_id', this.meetingSessionId)
+          .eq('participant_id', this.currentParticipantId)
+          .is('left_at', null);
+
+        if (participantError) {
+          console.error('[ANALYTICS] Participant heartbeat error:', participantError.message);
+        }
       }
     } catch (error) {
       console.error('[ANALYTICS] Heartbeat exception:', error);
@@ -305,8 +348,13 @@ export class MeetingAnalyticsService {
   }
 
   /**
-   * Called when the local participant leaves via Jitsi event
-   * This is the ONLY time we mark the meeting as ended
+   * Called when the local participant leaves via Jitsi event.
+   *
+   * Ends the meeting ONLY if this was the last person in the room (issue #67:
+   * any single leave used to set status='ended' on the shared row, which made
+   * every reader claim there was no meeting while the others were still
+   * talking, and made the next joiner insert a second session for the same
+   * room).
    */
   async onLocalParticipantLeft(reason: string = 'normal'): Promise<void> {
     if (!this.isTracking || this.hasEnded) {
@@ -332,8 +380,8 @@ export class MeetingAnalyticsService {
       await this.markParticipantLeft(this.currentParticipantId, reason);
     }
 
-    // Mark meeting session as ended
-    await this.endMeetingSession();
+    // End the session only if nobody else is still in it.
+    await this.maybeEndMeetingSession();
 
     // Cleanup
     this.cleanup();
@@ -401,8 +449,67 @@ export class MeetingAnalyticsService {
   }
 
   /**
-   * End the meeting session
-   * Called ONLY when local user explicitly leaves via Jitsi event
+   * End the meeting session only when NOBODY is left in the room.
+   *
+   * After our own row has been closed, a participant row that is still open
+   * AND fresh (heartbeat within LIVENESS_CUTOFF_MINUTES) means somebody is
+   * still in the call -- we leave the shared row alone and their heartbeats
+   * keep it 'live'. Rows whose tab died without a clean leave are not fresh,
+   * so they never pin the session open; if we are the last one, the session
+   * ends here immediately instead of waiting for the reaper.
+   *
+   * If the session has NO participant rows at all we cannot prove the room is
+   * empty (the join ticket may never have been bound), so we end nothing and
+   * leave it to the server-side reaper -- a wrong "end" closes the room under
+   * live participants, a wrong "don't end" is reaped within the cut-off.
+   */
+  private async maybeEndMeetingSession(): Promise<void> {
+    if (!this.supabase || !this.meetingSessionId) return;
+
+    try {
+      const cutoffMs = Date.now() - LIVENESS_CUTOFF_MINUTES * 60 * 1000;
+
+      const { data: rows, error } = await this.supabase
+        .from('meeting_participants')
+        .select('participant_id, left_at, joined_at, last_heartbeat')
+        .eq('meeting_session_id', this.meetingSessionId)
+        .limit(50);
+
+      if (error) {
+        // Fail towards "somebody is still here": a wrong "end" would close the
+        // room under live participants, a wrong "don't end" is reaped by the
+        // server within the cut-off.
+        console.error('[ANALYTICS] Error checking for remaining participants:', error);
+        return;
+      }
+
+      if (!rows || rows.length === 0) {
+        // Nothing to prove emptiness from -- the reaper decides.
+        return;
+      }
+
+      const stillHere = rows.some((row) => {
+        if (row.left_at !== null) return false;
+        if (row.participant_id === this.currentParticipantId) return false;
+        const lastSeen = Date.parse(row.last_heartbeat || row.joined_at);
+        return Number.isNaN(lastSeen) ? true : lastSeen >= cutoffMs;
+      });
+
+      if (stillHere) {
+        // Debug logging removed for security (F9)
+        return;
+      }
+
+      await this.endMeetingSession();
+    } catch (error) {
+      console.error('[ANALYTICS] Error deciding whether to end session:', error);
+    }
+  }
+
+  /**
+   * End the meeting session. Only reached when no participant row is still
+   * open and fresh (see maybeEndMeetingSession), or by the server-side
+   * reaper -- never by one participant's leave alone.
    */
   private async endMeetingSession(): Promise<void> {
     if (!this.supabase || !this.meetingSessionId) return;
@@ -450,15 +557,25 @@ export class MeetingAnalyticsService {
   }
 
   /**
-   * Page is going away (tab close, refresh, bfcache). Fire-and-forget end so
-   * we don't leave status='active' ghosts that block automatic VM stop.
+   * Page is going away (tab close, refresh, bfcache). Fire-and-forget: close
+   * OUR participant row, then end the session only if nobody else is left.
+   * If this is best-effort and dies mid-flight, the server-side reaper closes
+   * the row within the 3-minute cut-off.
    */
   private handlePageHide(): void {
     if (!this.isTracking || this.hasEnded || !this.meetingSessionId) return;
     // Debug logging removed for security (F9)
     this.hasEnded = true;
     this.stopHeartbeat();
-    void this.endMeetingSession();
+    // Ordered, not parallel: maybeEndMeetingSession reads the participant
+    // rows, so it must run AFTER our own row is closed or it would read our
+    // own fresh heartbeat and decide somebody is still here.
+    void (async () => {
+      if (this.currentParticipantId) {
+        await this.markParticipantLeft(this.currentParticipantId, 'tab_closed');
+      }
+      await this.maybeEndMeetingSession();
+    })();
   }
 
   /**
