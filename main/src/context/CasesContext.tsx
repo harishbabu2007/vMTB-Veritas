@@ -6,6 +6,7 @@ import { useRealtimeAuthToken } from '../hooks/useRealtimeAuth';
 import {
   PipelineError,
   SummaryEdit,
+  createCaseWithInitialRun,
   newRequestId,
   saveCaseSummaryEdit,
   startRegeneration,
@@ -118,7 +119,8 @@ interface CasesContextType {
     documents: Document[],
     questions: string[],
     shareWithMtbIds?: string[],
-  ) => Promise<{ caseId: string; createdAt: string }>;
+    caseExplanation?: string | null,
+  ) => Promise<{ caseId: string; createdAt: string; runId: string }>;
   updateCase: (id: string, updates: Partial<Case>) => Promise<Case | null>;
   deleteCase: (id: string) => Promise<void>;
   /** generation: the contentGeneration of the version the user reviewed. */
@@ -572,62 +574,45 @@ export function CasesProvider({ children }: { children: ReactNode }) {
     documents: Document[],
     questions: string[],
     shareWithMtbIds: string[] = [],
-  ): Promise<{ caseId: string; createdAt: string }> => {
+    caseExplanation?: string | null,
+  ): Promise<{ caseId: string; createdAt: string; runId: string }> => {
     if (!userId) throw new Error('User not authenticated');
-    const { data, error } = await supabase
-      .from('cases')
-      .insert({
-        owner_id: userId,
-        case_name: caseData.caseName,
-        patient_name: caseData.patientName,
-        patient_age: caseData.age,
-        patient_sex: caseData.sex,
-        cancer_type: caseData.cancerType,
-        summary: caseData.summary ?? null,
-        summary_status: 'processing',
-        request_id: caseData.requestId ?? null,
-      })
-      .select()
-      .single();
-    if (error) throw error;
 
-    const caseId = data.id;
-
-    // Insert documents
-    if (documents.length > 0) {
-      const docsToInsert = documents.map(doc => ({
-        case_id: caseId,
+    // One RPC, one transaction (issue #65): the case row, its documents,
+    // questions, MTB shares, the explanation AND the initial pending
+    // pipeline run are created all-or-nothing. A failure here leaves
+    // nothing behind -- no half-made case stuck "In Progress" forever or
+    // duplicated on retry -- and every case is born with a run to process it.
+    const { case: caseRow, run } = await createCaseWithInitialRun({
+      caseName: caseData.caseName,
+      cancerType: caseData.cancerType,
+      patientName: caseData.patientName ?? null,
+      age: caseData.age ?? null,
+      sex: caseData.sex ?? null,
+      summary: caseData.summary ?? null,
+      requestId: caseData.requestId ?? null,
+      documents: documents.map(doc => ({
         type: doc.type,
         file_name: doc.name,
         size: doc.size,
         storage_path: doc.storagePath || '',
-      }));
-      const { error: docsError } = await supabase.from('case_documents').insert(docsToInsert);
-      if (docsError) throw docsError;
-    }
+      })),
+      questions,
+      mtbIds: shareWithMtbIds,
+      caseExplanation,
+      sessionId: newRequestId(),
+    });
 
-    // Insert questions
-    if (questions.length > 0) {
-      const questionsToInsert = questions.map(q => ({ case_id: caseId, question_text: q }));
-      const { error: qError } = await supabase.from('case_questions').insert(questionsToInsert);
-      if (qError) throw qError;
-    }
+    const row = caseRow as unknown as CaseRow;
 
-    // Share with selected MTBs in one batch
-    if (shareWithMtbIds.length > 0) {
-      const shareRows = shareWithMtbIds.map(mtbId => ({ case_id: caseId, mtb_id: mtbId }));
-      const { error: shareError } = await supabase.from('mtb_cases').insert(shareRows);
-      if (shareError) throw shareError;
-    }
-
-    setCases(prev => [mapCaseRow(data), ...prev.filter(c => c.id !== caseId)]);
+    setCases(prev => [mapCaseRow(row), ...prev.filter(c => c.id !== row.id)]);
     if (shareWithMtbIds.length > 0) {
       setMTBs(prev => prev.map(m => (
-        shareWithMtbIds.includes(m.id) && !m.cases.includes(caseId) ? { ...m, cases: [...m.cases, caseId] } : m
+        shareWithMtbIds.includes(m.id) && !m.cases.includes(row.id) ? { ...m, cases: [...m.cases, row.id] } : m
       )));
     }
 
-    return { caseId, createdAt: data.created_at };
+    return { caseId: row.id, createdAt: row.created_at, runId: run.id };
   }, [userId]);
 
   const updateCase = useCallback(async (id: string, updates: Partial<Case>): Promise<Case | null> => {

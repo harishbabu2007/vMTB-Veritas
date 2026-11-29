@@ -297,10 +297,13 @@ INSERT/UPDATE, `mtb_cases` owner SELECT, and both case-owner DELETE policies
 reference it; nothing else does).
 
 **Case edits and pipeline runs** — all `SECURITY DEFINER`, defined in
-`20260918_case_pipeline_runs.sql` (+ `20260918_*` follow-ups). Owner-checked,
-granted to `authenticated`: `commit_case_edits`, `start_initial_run`,
-`start_regeneration` (the 5-per-case regenerate cap), `retry_case_run`,
-`verify_case_summary`, `save_case_summary_edit`, `get_case_run_state`. Called
+`20260918_case_pipeline_runs.sql` (+ `20260918_*` follow-ups) and
+`20261129_issue65_create_case_with_initial_run.sql`. Owner-checked,
+granted to `authenticated`: `commit_case_edits`, `create_case_with_initial_run`
+(case creation: case + documents + initial pending run in one transaction),
+`start_initial_run`, `start_regeneration` (the 5-per-case regenerate cap),
+`retry_case_run`, `verify_case_summary`, `save_case_summary_edit`,
+`get_case_run_state`. Called
 by the Lambdas with the anon key (granted to `anon`): `pipeline_begin`,
 `pipeline_is_current`, `pipeline_mark_step`, `pipeline_mark_anonymized`,
 `pipeline_finish_anonymize`, `pipeline_write_summary`, `pipeline_fail`. Error

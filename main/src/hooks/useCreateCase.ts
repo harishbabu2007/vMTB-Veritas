@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useRolePrefix } from '../components/RoleRoute';
 import { useOnboarding } from '../context/OnboardingContext';
 import { showToast } from '../utils/toast';
-import { newRequestId, startInitialRun, startRun } from '../services/pipelineService';
+import { startRun } from '../services/pipelineService';
 
 interface Document {
   id: string;
@@ -102,35 +102,13 @@ const uploadFilesToS3 = async (
   }
 };
 
-const triggerBackendProcessing = async (params: {
-  requestId: string;
-  caseId: string;
-  additionalData: string;
-}): Promise<void> => {
-  const response = await fetch(`${API_BASE}/trigger-converter-files-to-png`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      request_id: params.requestId,
-      case_id: params.caseId,
-      additional_data: params.additionalData,
-    }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Failed to trigger backend processing: ${errorText}`);
-  }
-
-  await response.json();
-};
-
 /**
  * Case creation, shared by the (now single) creation wizard step that
  * submits it. A sample-only draft (the walkthrough) skips upload, the
  * database and the pipeline entirely and just opens /sample-case; a real
- * draft uploads to S3, inserts the `cases` row, and fires the document-AI
- * pipeline trigger in the background before navigating to /my-cases.
+ * draft uploads to S3, creates the case **and its first pipeline run in one
+ * server transaction** (create_case_with_initial_run RPC), navigates to
+ * /my-cases, then triggers the run in the background — see issue #65.
  */
 export function useCreateCase() {
   const navigate = useNavigate();
@@ -184,7 +162,6 @@ export function useCreateCase() {
       }
 
       const filesToUpload = [...clinicalFiles];
-      const additionalDataToSend = caseExplanation;
 
       const { requestId, uploadUrl, uploadPrefix, uploadFields } = await getUploadConfiguration();
 
@@ -201,7 +178,11 @@ export function useCreateCase() {
         mimeType: pf.mimeType,
       }));
 
-      const { caseId } = await createCase(
+      // One RPC, one transaction: the case, its documents, the explanation
+      // and the first (pending) pipeline run are created all-or-nothing
+      // (issue #65), so an interrupted chain can never leave a case
+      // "In Progress" with nothing processing it.
+      const { runId } = await createCase(
         {
           caseName: step1Data.caseName,
           patientName: step1Data.patientName,
@@ -213,6 +194,8 @@ export function useCreateCase() {
         },
         documentsMetadata,
         [],
+        [],
+        caseExplanation,
       );
 
       // A real first case stands in for the walkthrough's sample case: the
@@ -222,40 +205,19 @@ export function useCreateCase() {
       isNavigatingAway.current = true;
       navigate(`${rolePrefix}/my-cases`);
 
-      try {
-        if (additionalDataToSend) {
-          const { supabase } = await import('../Supabase/client');
-          const { error: docError } = await supabase
-            .from('case_additional_documents')
-            .insert({
-              case_id: caseId,
-              document_title: 'Case Explanation',
-              document_data: additionalDataToSend,
-            });
-          if (docError) console.error('Error saving case explanation:', docError);
-        }
-
-        // Start the case's first pipeline run, so its processing is tracked
-        // (a failure shows up as failed with a Retry instead of leaving the
-        // case "processing" forever). If the run can't be created, fall back
-        // to the untracked trigger rather than not processing the case at all.
-        let run: Awaited<ReturnType<typeof startInitialRun>> | null = null;
-        try {
-          run = await startInitialRun(caseId, newRequestId());
-        } catch (runErr) {
-          console.error('Could not start a tracked run; using the untracked trigger', runErr);
-        }
-        if (run) {
-          await startRun(run.id);
-        } else {
-          await triggerBackendProcessing({ requestId, caseId, additionalData: additionalDataToSend });
-        }
-      } catch (postCreateErr) {
-        console.error('Post-create processing failed:', postCreateErr);
-      }
-
       showToast.success('Case created successfully!');
       clearAll();
+
+      // Trigger the run now that the server has confirmed creation. If this
+      // fails (or the tab closes first) the run simply stays `pending`:
+      // _expire_stale_runs marks it failed / NOT_STARTED after 2 minutes and
+      // the owner gets "Processing didn't start" with a Retry. Case creation
+      // no longer falls back to the untracked trigger (no run_id) — issue #65.
+      try {
+        await startRun(runId);
+      } catch (startErr) {
+        console.error('Case created, but starting its run failed; it will be offered as a Retry', startErr);
+      }
     } catch (err: unknown) {
       console.error('Case creation failed:', err);
       const errorMessage = err instanceof Error ? err.message : 'Failed to create case';
