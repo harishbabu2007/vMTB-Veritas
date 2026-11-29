@@ -13,8 +13,8 @@
 -- the same room and the history splits in two.
 --
 -- Changes:
---   1. meeting_participants.last_heartbeat -- per-participant liveness, so
---      "nobody is left" can be answered instead of "somebody left".
+--   1. meeting_participants.last_heartbeat -- per-participant freshness, so
+--      the reaper can tell a live tab from one that died.
 --   2. public.meeting_session_status -- ONE definition of live/stale/ended
 --      (3-minute heartbeat cutoff). Every reader that can reach PostgREST
 --      reads effective_status from it; the two services that keep their own
@@ -34,9 +34,13 @@
 --   5. Repair: the reaper is run once here, closing the known ghost session
 --      (active since 2026-11-02, last heartbeat 5 minutes after it started).
 --
--- The session ends when NOBODY is left, not when somebody leaves: clients no
--- longer call endMeetingSession() unconditionally on leave, only after
--- checking that no participant row is still open and fresh.
+-- The session ends when NOBODY is left, not when somebody leaves: a client
+-- only ever closes its OWN participant row on leave. It never ends the shared
+-- session -- rows only exist for participants who bound a ticket, so a browser
+-- cannot prove the room is empty (issue #67: one participant's leave used to
+-- set status='ended' for everybody). The reaper below ends it once the
+-- heartbeats stop, up to 3 minutes later, which is the grace the VM guards
+-- already wait out.
 --
 -- Rollback: ../rollbacks/20261128_issue67_meeting_session_liveness_rollback.sql
 
@@ -110,10 +114,11 @@ CREATE INDEX IF NOT EXISTS idx_meeting_sessions_last_heartbeat
 --   * every participant row still open on those sessions is closed too, with
 --     left_reason 'stale'
 --
--- Idempotent and safe to run concurrently: it only ever touches rows that are
--- still 'active' and already stale, and it never writes last_heartbeat, so
--- the trigger that calls it sees status='ended' on the rows it just closed
--- and cannot recurse.
+-- Idempotent, and the staleness check lives in the UPDATE itself rather than
+-- in a SELECT-then-update: a heartbeat landing between the two would hold the
+-- row lock and, with only `status='active'` re-checked, the session that just
+-- came back would still be closed. `RETURNING id` hands back exactly the rows
+-- that were actually ended, so the participant close below stays in step.
 CREATE OR REPLACE FUNCTION public._expire_stale_meeting_sessions()
 RETURNS INTEGER
 LANGUAGE plpgsql
@@ -123,28 +128,27 @@ AS $$
 DECLARE
     v_ids UUID[];
 BEGIN
-    SELECT array_agg(ms.id) INTO v_ids
-    FROM public.meeting_sessions ms
-    WHERE ms.status = 'active'
-      AND COALESCE(ms.last_heartbeat, ms.started_at)
-          < now() - INTERVAL '3 minutes';
+    WITH ended AS (
+        UPDATE public.meeting_sessions ms
+        SET status              = 'ended',
+            ended_at            = COALESCE(ms.last_heartbeat, ms.started_at),
+            total_duration_seconds = GREATEST(
+                0,
+                floor(EXTRACT(EPOCH FROM (
+                    COALESCE(ms.last_heartbeat, ms.started_at) - ms.started_at
+                )))::integer
+            ),
+            updated_at          = now()
+        WHERE ms.status = 'active'
+          AND COALESCE(ms.last_heartbeat, ms.started_at)
+              < now() - INTERVAL '3 minutes'
+        RETURNING ms.id
+    )
+    SELECT array_agg(id) INTO v_ids FROM ended;
 
     IF v_ids IS NULL THEN
         RETURN 0;
     END IF;
-
-    UPDATE public.meeting_sessions ms
-    SET status              = 'ended',
-        ended_at            = COALESCE(ms.last_heartbeat, ms.started_at),
-        total_duration_seconds = GREATEST(
-            0,
-            floor(EXTRACT(EPOCH FROM (
-                COALESCE(ms.last_heartbeat, ms.started_at) - ms.started_at
-            )))::integer
-        ),
-        updated_at          = now()
-    WHERE ms.id = ANY(v_ids)
-      AND ms.status = 'active';
 
     UPDATE public.meeting_participants p
     SET left_at           = COALESCE(p.last_heartbeat, p.joined_at),
@@ -175,9 +179,17 @@ REVOKE ALL ON FUNCTION public._expire_stale_meeting_sessions()
 -- 4a. Every heartbeat. Browsers update meeting_sessions.last_heartbeat every
 --     30 s, so as long as any meeting anywhere is live, stale rows from other
 --     meetings are closed within ~30 s -- no scheduler, no extension.
+--
+--     SECURITY DEFINER is required, not cosmetic: the trigger runs as
+--     whoever wrote the row (anon/authenticated), and the reaper is
+--     deliberately revoked from them, so without this every session INSERT
+--     and heartbeat from a browser fails with "permission denied for
+--     function _expire_stale_meeting_sessions".
 CREATE OR REPLACE FUNCTION public._expire_stale_meeting_sessions_on_heartbeat()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
 AS $$
 BEGIN
     -- Only an 'active' row can have stale siblings, and the reaper's own

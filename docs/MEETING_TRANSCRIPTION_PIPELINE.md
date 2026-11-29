@@ -193,12 +193,16 @@ Defined once, in `main/supabase/migrations/20261128_issue67_meeting_session_live
   the *same* constant: `VM_ACTIVE_GRACE_MINUTES` / `VM_HEARTBEAT_GRACE_MINUTES`,
   both 3, both documented as pointing here.
 
-- **Ends when nobody is left, not when somebody leaves.** On leave a browser
-  closes only its own `meeting_participants` row (`left_at`) and stops its
-  heartbeats; it ends the session only if no participant row is still open
-  and fresh. `meeting_participants.last_heartbeat` (new column, refreshed
-  every 30 s by the browser that owns the row) is what makes "is anybody
-  still here?" answerable.
+- **The session is only ever ended by the server.** On leave a browser
+  closes its own `meeting_participants` row (`left_at`) and stops its
+  heartbeats — nothing else. It cannot prove the room is empty (participant
+  rows only exist for people who bound a ticket), so letting it end the
+  session is exactly what made one person's leave kill the meeting for
+  everyone. `_expire_stale_meeting_sessions()` closes it once the heartbeats
+  stop, within the same 3-minute grace the VM guards already wait out.
+  `meeting_participants.last_heartbeat` (new column, refreshed every 30 s by
+  the browser that owns the row) is what lets the reaper tell a live tab
+  from a dead one.
 
 - **`public._expire_stale_meeting_sessions()`** — the server-side reaper. It
   ends sessions whose freshest heartbeat is older than the cut-off, stamps
@@ -219,7 +223,7 @@ Lifecycle:
 ```
  [*] ── first participant joins (row inserted) ──▶ active
         active ── heartbeat every 30 s (session + own participant row) ──▶ active
-        active ── last participant leaves cleanly ──▶ ended
+        active ── a participant leaves ──▶ that row gets left_at; session unchanged
         active ── every tab gone > 3 min ──▶ stale ──▶ reaper ──▶ ended
 ```
 
