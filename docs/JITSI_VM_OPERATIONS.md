@@ -95,8 +95,9 @@ it. The guards live in `evaluate_stop_guards()` and are shared with
 3. **recent waiting-room poll** — `/start-jitsi` stamped
    `jitsi_vm_activity.last_start_poll_at` within `VM_IDLE_MINUTES` → skip;
 4. **live meeting** — a `meeting_sessions` heartbeat within
-   `VM_HEARTBEAT_GRACE_MINUTES` (default 3, same predicate the worker uses)
-   → skip;
+   `VM_HEARTBEAT_GRACE_MINUTES` (default 3, same predicate the worker uses
+   and the same cut-off as `public.meeting_session_status`, the single
+   definition of live/stale/ended — issue #67) → skip;
 5. **VM traffic** — the VM sent + received at least
    `VM_ACTIVE_TRAFFIC_BYTES` (default 1 MB) over the last `VM_IDLE_MINUTES`,
    read from Cloud Monitoring → skip. Guard 4 alone is forgeable:

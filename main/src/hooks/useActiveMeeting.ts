@@ -2,7 +2,12 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../Supabase/client';
 
 const POLL_INTERVAL_MS = 15_000;
-const STALE_THRESHOLD_MINUTES = 2;
+
+// "Live" is not decided here: public.meeting_session_status computes
+// effective_status from the shared 3-minute heartbeat cut-off
+// (main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql).
+// Every reader in the app asks that view instead of re-deriving liveness,
+// which is what issue #67 was about.
 
 export interface ActiveMeeting {
   id: string;
@@ -26,14 +31,11 @@ export function useActiveMeeting(mtbId: string | undefined) {
     }
 
     try {
-      const recentThreshold = new Date(Date.now() - STALE_THRESHOLD_MINUTES * 60 * 1000).toISOString();
-
       const { data, error: fetchError } = await supabase
-        .from('meeting_sessions')
+        .from('meeting_session_status')
         .select('id, room_name, started_at, max_participants, last_heartbeat')
         .eq('mtb_id', mtbId)
-        .eq('status', 'active')
-        .gte('last_heartbeat', recentThreshold)
+        .eq('effective_status', 'live')
         .order('started_at', { ascending: false })
         .limit(1)
         .maybeSingle();

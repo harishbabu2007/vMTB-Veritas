@@ -28,7 +28,15 @@ export interface WorkerDeps {
   fetchIdToken?: (audience: string) => Promise<string>;
 }
 
-/** Minutes of analytics silence that qualify the room as truly empty. */
+/**
+ * Minutes of analytics silence that qualify the room as truly empty.
+ *
+ * MUST equal the INTERVAL in public.meeting_session_status -- the single
+ * definition of "live" for every reader (issue #67,
+ * main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql) --
+ * and the backend's VM_HEARTBEAT_GRACE_MINUTES (also 3). This service shares
+ * no code with the main app, so it keeps the same constant by value.
+ */
 const VM_ACTIVE_GRACE_MINUTES = 3;
 
 /**
@@ -204,7 +212,10 @@ export async function processMeeting(meetingId: string, deps: WorkerDeps, now = 
  *     clean Jitsi leave leaves status='active' with a heartbeat at most ~30s
  *     old; after VM_ACTIVE_GRACE_MINUTES of silence the row ages out and the
  *     stop proceeds. Previously this was a single one-shot check, so a ghost
- *     session permanently skipped the stop.
+ *     session permanently skipped the stop. (The server-side reaper in
+ *     main/supabase/migrations/20261128_issue67_meeting_session_liveness.sql
+ *     now closes such rows itself, but this guard stays: a heartbeat is only
+ *     a hint, and it is this check that decides whether a billable VM stops.)
  *   - transient /stop-jitsi failures (network, 5xx from GCP stop) retry within
  *     the same budget; 4xx responses are terminal (retrying a rejected token
  *     only spins the budget).
