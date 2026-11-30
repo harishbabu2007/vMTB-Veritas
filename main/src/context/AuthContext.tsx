@@ -148,10 +148,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const effectiveOwnerId = role === 'site_data_coordinator' ? linkedClinicianId : (user?.id ?? null);
 
   // Keep the cached user in sync with what's on screen (and cleared on
-  // sign-out), replacing the scattered storeUser() calls.
+  // sign-out), replacing the scattered storeUser() calls. While booting we
+  // don't touch storage at all: a tab opening /reset-password starts with
+  // no cached user and must not wipe the key out from under other tabs
+  // before Supabase has even answered here.
   useEffect(() => {
+    if (loading) return;
     storeUser(user);
-  }, [user]);
+  }, [user, loading]);
+
+  // Reset the per-user profile fetch guard whenever we leave the signed-in
+  // phases, so the next sign-in (or TOKEN_REFRESHED) always runs a fresh
+  // profile load. No path can leave a stale id here and wedge the UI on
+  // "Loading...".
+  useEffect(() => {
+    if (!isAuthenticated) profileLoadUserIdRef.current = null;
+  }, [isAuthenticated]);
 
   // Same round trip the old name-only fetch already made; now also decides
   // whether registration (WhatsApp verification) is complete for this
@@ -344,40 +356,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Fire-and-forget profile fetch (name + registration status)
         beginProfileLoad(u.id);
       } else if (event !== 'PASSWORD_RECOVERY') {
-        // No session: SIGNED_OUT, or INITIAL_SESSION reporting none. The
-        // reducer ignores this once booting has finished, so a late event
-        // can't disturb a live session.
+        // No session: SIGNED_OUT, or INITIAL_SESSION reporting none (e.g.
+        // the stored token couldn't be refreshed). SIGNED_OUT always moves
+        // to `signed_out` -- that's correct for a real sign-out, and a
+        // failed refresh should land on /login too.
         dispatch({ type: 'SIGNED_OUT' });
-        profileLoadUserIdRef.current = null;
       }
     });
 
-    // Fallback: if Supabase never reports an initial session within 2
-    // seconds, treat the visit as signed out (issue #70 open question --
-    // an unconfirmed session means signed out; the reducer ignores this
-    // event if booting already ended).
-    const fallbackTimeout = setTimeout(() => {
-      dispatch({ type: 'BOOT_TIMEOUT' });
-    }, 2000);
-
-    // Listen for user info changes from other tabs. Only a confirmed
-    // session can be patched this way -- storage alone can never grant
-    // access (issue #70, problem 4).
+    // Listen for user info changes from other tabs. This only ever patches
+    // the details of a session we already confirmed -- it never signs this
+    // tab out (real sign-outs reach every tab through Supabase's own
+    // SIGNED_OUT event over BroadcastChannel), and it never grants access
+    // on its own (issue #70, problem 4). A stored user for a *different*
+    // id is ignored: the auth event for that switch will handle it.
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key !== AUTH_USER_STORAGE_KEY) return;
-      if (!currentSession(stateRef.current)) return;
+      const sessionUser = currentSession(stateRef.current)?.user;
+      if (!sessionUser) return;
       const newUser = readStoredUser();
-      if (newUser) {
-        dispatch({ type: 'USER_PATCHED', patch: newUser });
-      } else {
-        dispatch({ type: 'SIGNED_OUT' });
-      }
+      if (!newUser || newUser.id !== sessionUser.id) return;
+      dispatch({ type: 'USER_PATCHED', patch: newUser });
     };
 
     window.addEventListener('storage', handleStorageChange);
 
     return () => {
-      clearTimeout(fallbackTimeout);
       authSub.subscription.unsubscribe();
       window.removeEventListener('storage', handleStorageChange);
     };
@@ -532,7 +536,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.error('[AUTH] Error during supabase.auth.signOut():', err);
     } finally {
       dispatch({ type: 'SIGNED_OUT' });
-      profileLoadUserIdRef.current = null;
       if (canUseStorage()) {
         try {
           window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);

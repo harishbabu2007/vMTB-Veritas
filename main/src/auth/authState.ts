@@ -64,7 +64,10 @@ export type SignedInState =
 export type AuthState =
   // Waiting for Supabase's initial session. `cachedUser` is a display-only
   // name from localStorage: it can never satisfy `isAuthenticated` by
-  // itself (issue #70, problem 4).
+  // itself (issue #70, problem 4). INITIAL_SESSION always fires -- with
+  // null if the stored token can't be refreshed -- so nothing else has to
+  // end this phase; there is deliberately no timeout here (a slow refresh
+  // must not sign a returning user out).
   | { phase: 'booting'; cachedUser: AuthUser | null }
   | { phase: 'signed_out' }
   // Arrived via a reset link. A recovery link IS a real session, so the
@@ -92,7 +95,6 @@ export type AuthEvent =
   | { type: 'REGISTRATION_COMPLETED' }
   | { type: 'SET_KNOWN_ROLE'; role: UserRole; linkedClinicianId: string | null }
   | { type: 'RETRY_PROFILE' }
-  | { type: 'BOOT_TIMEOUT' }
   | { type: 'USER_PATCHED'; patch: Partial<AuthUser> };
 
 export function isSignedIn(state: AuthState): state is SignedInState {
@@ -257,12 +259,6 @@ export function authReducer(state: AuthState, event: AuthEvent): AuthState {
       return mapSession(state, s =>
         s.phase === 'profile_error' ? { phase: 'checking_profile', user: s.user } : s
       );
-
-    case 'BOOT_TIMEOUT':
-      // Supabase never reported an initial session within the grace period:
-      // treat that as signed out. The cached user, if any, stays display
-      // only -- it cannot grant access (issue #70, problem 4).
-      return state.phase === 'booting' ? { phase: 'signed_out' } : state;
 
     case 'USER_PATCHED':
       if (state.phase === 'booting') {
