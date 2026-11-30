@@ -1,19 +1,14 @@
 import { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth, UserRole } from '../context/AuthContext';
+import { decideRoute } from '../auth/routeDecision';
+import { ProfileErrorScreen } from './ProfileErrorScreen';
 
-// Where each role lands at its own "home" -- used by RoleRoute when a role
-// hits a route it isn't allowed on, and by AuthRedirect at the root `/`.
-export function roleHomePath(role: UserRole | null): string {
-  switch (role) {
-    case 'site_data_coordinator':
-      return '/sdc/my-cases';
-    case 'mtb_expert':
-      return '/mtb-exp/mtbs';
-    default:
-      return '/my-cases';
-  }
-}
+// Where each role lands at its own "home" -- the single definition lives
+// with the routing logic (auth/routeDecision.ts's decideRoute uses it
+// too); re-exported here because that's where callers have always imported
+// it from.
+export { roleHomePath } from '../auth/authState';
 
 // A clinician sees the bare paths, an SDC sees `/sdc/*`, an MTB Expert sees
 // `/mtb-exp/*`. Every page component shared across all three prefixes
@@ -39,30 +34,30 @@ function LoadingScreen() {
 // `allowedRoles` -- redirecting to that role's own home otherwise, so a
 // clinician can never be served an /sdc or /mtb-exp page (or vice versa)
 // by typed URL, bookmark, or back button.
+//
+// The actual decision is made by the single shared decideRoute() (issue
+// #70): this component only renders what it says, same as AuthRedirect in
+// App.tsx, so the two can no longer drift apart.
 export function RoleRoute({ allowedRoles, children }: { allowedRoles: UserRole[]; children: ReactNode }) {
-  const { isAuthenticated, loading, registrationComplete, role } = useAuth();
+  const { authState } = useAuth();
   const location = useLocation();
 
-  if (loading) return <LoadingScreen />;
+  const decision = decideRoute(authState, location, allowedRoles);
 
-  if (!isAuthenticated) {
-    return <Navigate to="/login" replace state={{ from: location }} />;
+  switch (decision.kind) {
+    case 'loading':
+      return <LoadingScreen />;
+    case 'retry':
+      // Signed in, profile couldn't be loaded: retry screen, never /signup.
+      return <ProfileErrorScreen reason={decision.reason} />;
+    case 'render':
+      return <>{children}</>;
+    case 'redirect':
+      // Signed out: remember where they were heading so login can bring
+      // them back after signing in.
+      if (decision.to === '/login') {
+        return <Navigate to="/login" replace state={{ from: location }} />;
+      }
+      return <Navigate to={decision.to} replace />;
   }
-
-  if (registrationComplete === null) return <LoadingScreen />;
-
-  if (registrationComplete === false) {
-    return <Navigate to="/signup" replace />;
-  }
-
-  // role === null: registration is complete but the profile row's role
-  // hasn't resolved yet -- same "still checking" treatment as
-  // registrationComplete === null above, not "no role."
-  if (role === null) return <LoadingScreen />;
-
-  if (!allowedRoles.includes(role)) {
-    return <Navigate to={roleHomePath(role)} replace />;
-  }
-
-  return <>{children}</>;
 }
