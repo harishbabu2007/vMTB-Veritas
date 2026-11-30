@@ -115,7 +115,16 @@ BEGIN
         );
     END LOOP;
 
+    -- Questions. case_questions has a restrictive "SDC cannot add questions"
+    -- RLS policy; SECURITY DEFINER skips RLS, so enforce it here -- same
+    -- pattern as the mtb_expert check below.
     IF cardinality(coalesce(p_questions, '{}')) > 0 THEN
+        IF EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role = 'site_data_coordinator'
+        ) THEN
+            RAISE EXCEPTION 'NOT_ALLOWED' USING ERRCODE = '42501';
+        END IF;
         INSERT INTO public.case_questions (case_id, question_text)
         SELECT v_case.id, t.q FROM unnest(p_questions) AS t(q);
     END IF;
@@ -158,7 +167,7 @@ BEGIN
     UPDATE public.case_documents SET added_generation = 1 WHERE case_id = v_case.id;
     UPDATE public.cases
     SET content_generation = 1, summary_status = 'processing',
-        report_status = CASE WHEN cardinality(v_files) > 0 THEN 'not_ready' ELSE report_status END
+        report_status = CASE WHEN cardinality(v_files) > 0 THEN 'not_ready' ELSE 'verified' END
     WHERE id = v_case.id
     RETURNING * INTO v_case;
 

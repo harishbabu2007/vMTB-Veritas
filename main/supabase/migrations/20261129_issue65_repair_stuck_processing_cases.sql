@@ -87,7 +87,7 @@ BEGIN
         UPDATE public.cases
         SET content_generation = v_gen,
             summary_status = 'failed',
-            report_status = CASE WHEN cardinality(v_files) > 0 THEN 'not_ready' ELSE report_status END
+            report_status = CASE WHEN cardinality(v_files) > 0 THEN 'not_ready' ELSE 'verified' END
         WHERE id = v_case.id;
 
         v_repaired_no_run := v_repaired_no_run + 1;
