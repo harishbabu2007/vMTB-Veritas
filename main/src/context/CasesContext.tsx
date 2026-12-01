@@ -7,6 +7,7 @@ import {
   PipelineError,
   SummaryEdit,
   createCaseWithInitialRun,
+  expireAllStaleRuns,
   newRequestId,
   saveCaseSummaryEdit,
   startRegeneration,
@@ -16,6 +17,13 @@ import {
 
 export type SummaryStatus = 'processing' | 'unverified' | 'verified' | 'failed';
 export type ReportStatus = 'not_ready' | 'verified';
+/**
+ * The one computed case lifecycle state (issue #68): what every status badge
+ * and status strip reads instead of rebuilding the state from raw columns.
+ * Stored server-side as `cases.case_state`; `unverified` reads as
+ * `needs_verification`. `archived_at` is deliberately not part of it.
+ */
+export type CaseState = 'processing' | 'failed' | 'needs_verification' | 'verified';
 
 export interface Question {
   id: string;
@@ -33,6 +41,8 @@ export interface Case {
   createdAt?: string;
   summary?: string | null;
   summaryStatus?: SummaryStatus;
+  /** The computed lifecycle state (issue #68) — prefer this over summaryStatus. */
+  caseState?: CaseState;
   reportStatus?: ReportStatus;
   firstVerifiedAt?: string | null;
   summaryRegenerationCount?: number;
@@ -160,6 +170,7 @@ interface CaseRow {
   created_at: string;
   summary?: string | null;
   summary_status?: SummaryStatus | null;
+  case_state?: CaseState | null;
   report_status?: ReportStatus | null;
   first_verified_at?: string | null;
   summary_regeneration_count?: number | null;
@@ -184,6 +195,17 @@ export interface OpinionRow {
   created_at: string;
 }
 
+// The computed state (issue #68) normally comes straight from the server as
+// `case_state`. The fallback below re-derives it from `summary_status` so a
+// row read before the 20261201 migration (or a hand-built row) still reads
+// exactly as it used to, rather than as "pending".
+const caseStateOf = (row: Pick<CaseRow, 'case_state' | 'summary_status'>): CaseState =>
+  row.case_state
+  || (row.summary_status === 'failed' ? 'failed'
+    : row.summary_status === 'verified' ? 'verified'
+    : row.summary_status === 'processing' ? 'processing'
+    : 'needs_verification');
+
 // Maps only the `cases` row's own columns. Relation fields (questions,
 // opinions, documents, followUps) are deliberately absent -- not undefined --
 // so `{ ...existingCase, ...mapCaseRow(row) }` refreshes the row without
@@ -199,6 +221,7 @@ const mapCaseRow = (row: CaseRow): Case => ({
   createdAt: row.created_at,
   summary: row.summary,
   summaryStatus: row.summary_status || 'processing',
+  caseState: caseStateOf(row),
   reportStatus: row.report_status || 'not_ready',
   firstVerifiedAt: row.first_verified_at,
   summaryRegenerationCount: row.summary_regeneration_count ?? 0,
@@ -265,6 +288,15 @@ export function CasesProvider({ children }: { children: ReactNode }) {
     const isFirstLoad = casesLoadedFor.current !== userId;
     if (isFirstLoad) setCasesLoading(true);
     try {
+      // Reap dead runs before reading (issue #68): without this a case whose
+      // worker died keeps summary_status = 'processing' until somebody opens
+      // it, and My Cases shows "In Progress" for a run that is never coming
+      // back. Non-fatal -- a failed reap only delays the flip to 'failed'.
+      try {
+        await expireAllStaleRuns();
+      } catch (err) {
+        console.error('Failed to expire stale runs:', err);
+      }
       const { data, error } = await supabase
         .from('cases')
         .select('*')
@@ -283,8 +315,16 @@ export function CasesProvider({ children }: { children: ReactNode }) {
   // Lightweight refresh: only fetch cases that are processing in local state
   const refreshProcessingCases = useCallback(async () => {
     if (!userId) return;
+    // Same reap as refetchCases (issue #68): this poll runs precisely because
+    // something still reads as processing, so it is the moment to notice that
+    // the run behind it is dead rather than slow.
+    try {
+      await expireAllStaleRuns();
+    } catch (err) {
+      console.error('Failed to expire stale runs:', err);
+    }
     const processingCaseIds = casesRef.current
-      .filter(c => c.summaryStatus === 'processing')
+      .filter(c => c.caseState === 'processing')
       .map(c => c.id);
 
     if (processingCaseIds.length === 0) return;

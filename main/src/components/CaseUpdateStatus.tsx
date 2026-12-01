@@ -104,11 +104,13 @@ export function CaseUpdateStatus({
   let dismissKey: string | null = null;
 
   const latestFailed = run?.status === 'failed' && runState && run.generation === runState.content_generation;
+  // The one computed state (issue #68): no more rebuilding this from
+  // summary_status + the two generations and hoping they agree with every
+  // other screen. `isOwner` and `!running` stay here because they are about
+  // this tab and this run, not about the case's lifecycle.
   const needsVerification =
     isOwner && runState && !running &&
-    runState.summary_status === 'unverified' &&
-    runState.summary_generation === runState.content_generation &&
-    runState.verified_generation !== runState.content_generation;
+    runState.case_state === 'needs_verification';
 
   if (save.kind === 'saving') {
     tone = 'blue';

@@ -375,6 +375,7 @@ export function Reports({ caseData, isOwner, onCaseChange, snapshotGeneration = 
   const runState = useCaseRunState(isOwner ? caseData.id : undefined, (state: CaseRunState) => {
     onCaseChange?.({
       summaryStatus: state.summary_status,
+      caseState: state.case_state,
       reportStatus: (state.report_status as Case['reportStatus']) ?? caseData.reportStatus,
       archivedAt: state.archived_at,
     });
@@ -446,7 +447,7 @@ export function Reports({ caseData, isOwner, onCaseChange, snapshotGeneration = 
       });
       announceCaseChanged(caseData.id, getTabId());
       if (run.archived) {
-        onCaseChange?.({ archivedAt: new Date().toISOString(), summaryStatus: 'failed' });
+        onCaseChange?.({ archivedAt: new Date().toISOString(), summaryStatus: 'failed', caseState: 'failed' });
         showToast.success('Changes saved. The case had no documents or notes left, so it was archived.');
       } else {
         showToast.success(
@@ -579,7 +580,7 @@ export function Reports({ caseData, isOwner, onCaseChange, snapshotGeneration = 
         });
         writePendingEmptyArchive(caseData.id, null);
         session.reset();
-        if (run.archived) onCaseChange?.({ archivedAt: new Date().toISOString(), summaryStatus: 'failed' });
+        if (run.archived) onCaseChange?.({ archivedAt: new Date().toISOString(), summaryStatus: 'failed', caseState: 'failed' });
         if (!run.duplicate) {
           showToast.info('You left this case with no documents or notes, so it was archived.');
           await startRunAndTrack(run.id);

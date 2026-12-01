@@ -1,4 +1,4 @@
-import type { SummaryStatus } from '../context/CasesContext';
+import type { CaseState, SummaryStatus } from '../context/CasesContext';
 
 export interface SummaryStatusMeta {
   label: string;
@@ -42,6 +42,23 @@ export const SUMMARY_STATUS_ORDER: SummaryStatus[] = ['processing', 'unverified'
 export const getSummaryStatusMeta = (status?: SummaryStatus): SummaryStatusMeta =>
   (status && SUMMARY_STATUS_META[status]) || SUMMARY_STATUS_META.unverified;
 
+/**
+ * The badges for the computed lifecycle state (issue #68), which is what the
+ * screens read now: `unverified` was and still shows as "Pending", but it is
+ * asked for by its real name (`needs_verification`). Same labels and colours
+ * as before, so a status strip rendered from `case_state` is pixel-identical
+ * to one rendered from `summary_status`.
+ */
+export const CASE_STATE_META: Record<CaseState, SummaryStatusMeta> = {
+  processing: SUMMARY_STATUS_META.processing,
+  needs_verification: SUMMARY_STATUS_META.unverified,
+  verified: SUMMARY_STATUS_META.verified,
+  failed: SUMMARY_STATUS_META.failed,
+};
+
+export const getCaseStateMeta = (state?: CaseState): SummaryStatusMeta =>
+  (state && CASE_STATE_META[state]) || CASE_STATE_META.needs_verification;
+
 export interface MtbCaseStatusMeta {
   label: string;
   className: string;
@@ -51,12 +68,14 @@ export interface MtbCaseStatusMeta {
 /**
  * How a case shared into an MTB reads to board members while it isn't in a
  * verified state. A case only enters an MTB once verified, so here
- * 'unverified' always means "the owner changed it and hasn't re-verified" —
- * members must not mistake the pending summary for the one they reviewed.
- * Returns null for verified cases (the reviewed/not-reviewed badge applies).
+ * `needs_verification` always means "the owner changed it and hasn't
+ * re-verified" — members must not mistake the pending summary for the one
+ * they reviewed. Returns null for verified cases (the reviewed/not-reviewed
+ * badge applies). Keyed on the computed state (issue #68); the labels and
+ * colours are unchanged from the old `summary_status` version.
  */
-export function getMtbCaseStatusMeta(status?: SummaryStatus): MtbCaseStatusMeta | null {
-  switch (status) {
+export function getMtbCaseStateMeta(state?: CaseState): MtbCaseStatusMeta | null {
+  switch (state) {
     case 'verified':
       return null;
     case 'processing':

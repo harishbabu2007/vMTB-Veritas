@@ -170,6 +170,89 @@ and no Lambda writes that column — the only source of a patient name is what
 the owner typed. Treat this as a hard constraint when changing the prompt or
 the schema, not a default that can be relaxed.
 
+## Case lifecycle state machine
+
+The lifecycle of a case's summary is an explicit state machine, enforced in
+the database — CHECK constraints, a stored `case_state` column, a `BEFORE
+UPDATE` transition trigger and narrowed `UPDATE` grants on `cases`, all in
+migration `20261201_issue68_case_state_machine.sql` — and documented here.
+Issue #68.
+
+**States** (stored in `cases.summary_status`):
+
+| State | Meaning |
+| --- | --- |
+| `processing` | A pipeline run is producing the summary (or is about to). |
+| `unverified` | A summary exists; the owner still has to verify it. |
+| `verified` | The owner verified the summary at the current generation. |
+| `failed` | The run failed; the owner gets Retry. |
+
+`cases.archived_at` is **not** a state — it is a separate flag: any state can
+be archived, and restoring puts the case back exactly as it was.
+
+**Transition table** — every legal `OLD → NEW` pair (anything else, including
+`failed → verified` and `processing → verified`, is rejected by the trigger):
+
+| From \ To | `processing` | `unverified` | `verified` | `failed` |
+| --- | --- | --- | --- | --- |
+| `processing` | — | a run wrote the summary (`pipeline_write_summary`, or the legacy no-`run_id` Lambda) | *rejected* | run failed / stale-run expiry / emptied case archived |
+| `unverified` | owner saved edits → new run, or Regenerate | — | `verify_case_summary` | run failed |
+| `verified` | owner saved edits → new run, or Regenerate | owner's manual summary edit (`save_case_summary_edit`) | — | run failed / stale-run expiry |
+| `failed` | Retry (`retry_case_run`) / new save / Regenerate | a run wrote the summary (legacy path) | *rejected* | — |
+
+**Events** (the only writers — all `SECURITY DEFINER` RPCs; the legacy
+`VMTB-EXTRACT-SUMMARIZE-V2` path without a `run_id` writes
+`unverified` directly and is the one non-RPC writer the trigger also allows):
+
+- `create_case_with_initial_run` / `start_initial_run` / `start_regeneration` /
+  `retry_case_run` / `commit_case_edits` / `increment_summary_regeneration_count`
+  → `processing`
+- `pipeline_write_summary` → `unverified`, `pipeline_fail` → `failed`
+- `save_case_summary_edit` → `unverified` (or `verified` with `p_verify`)
+- `verify_case_summary` → `verified` (requires `unverified`, matching
+  `verified_generation = content_generation`, age and sex filled)
+- `_expire_stale_runs` (piggy-backed on every read) → `failed`
+
+**Invariants** the machine upholds:
+
+- `verified` ⇒ `verified_generation = content_generation` (the trigger
+  rejects anything else).
+- `processing` ⇒ there is exactly one live (`pending`/`running`) run at
+  `content_generation` — upheld by the RPCs, each of which writes its run in
+  the same transaction as the status; a read may re-open this by expiring a
+  stale run.
+- `failed ⇒ ≠ verified`, i.e. `failed → verified` (and
+  `processing → verified`) are rejected outright by the trigger —
+  verification is only ever reachable from `unverified`. The scenario test
+  in `main/supabase/tests/case_state_machine_test.sql` asserts this.
+
+**Reads: one computed state.** The UI never rebuilds the state from raw
+columns: `cases.case_state` is a stored generated column, and both
+`get_case_run_state()` and every list/detail read return it, as
+`processing | failed | needs_verification | verified` (`unverified` reads as
+`needs_verification` — that is what it means to the owner; `archived_at`
+stays a separate flag, so an archived case keeps whatever state it was in).
+`CaseUpdateStatus.tsx` (the status strip), `MyCases.tsx`, `MTBDetail.tsx` and
+the member notice in `ViewCase.tsx` all read it, so every screen agrees.
+Stale-run expiry is piggy-backed on the same list read
+(`expire_all_stale_runs()`), the same "no scheduler, reap on read" trick used
+for meetings (#67) — pg_cron is not enabled in this project.
+
+```mermaid
+stateDiagram-v2
+    [*] --> processing: create_case / start_initial_run
+    processing --> unverified: pipeline_write_summary
+    processing --> failed: pipeline_fail / stale-run expiry
+    unverified --> verified: verify_case_summary
+    unverified --> processing: commit_case_edits / start_regeneration
+    verified --> processing: commit_case_edits / start_regeneration
+    verified --> unverified: save_case_summary_edit
+    verified --> failed: pipeline_fail / stale-run expiry
+    failed --> processing: retry_case_run
+    failed --> unverified: pipeline_write_summary (legacy path)
+    verified --> [*]: archive_case
+```
+
 ## Case listing / MTB pages
 
 - **`MyCases.tsx`** — the current user's own cases (`cases` filtered by

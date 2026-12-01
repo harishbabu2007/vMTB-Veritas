@@ -53,6 +53,12 @@ export interface CaseRunState {
   summary_generation: number;
   verified_generation: number | null;
   summary_status: 'processing' | 'unverified' | 'verified' | 'failed';
+  /**
+   * The computed lifecycle state (issue #68): what the UI reads instead of
+   * rebuilding the state from summary_status + archived_at + the run row.
+   * `unverified` reads as `needs_verification`.
+   */
+  case_state: 'processing' | 'failed' | 'needs_verification' | 'verified';
   report_status: string | null;
   /** Latest run still owes an anonymize step (computed server-side). */
   reports_pending: boolean;
@@ -253,6 +259,15 @@ export const createCaseWithInitialRun = (input: CreateCaseInput) =>
 
 export const getCaseRunState = (caseId: string) =>
   callRpc<CaseRunState>('get_case_run_state', { p_case_id: caseId });
+
+/**
+ * Expire every pipeline run whose worker died, across all cases (issue #68).
+ * There is no scheduler, so the cases-list read calls this first: a dead run
+ * flips its case to `failed` instead of reading as "In Progress" forever.
+ * Returns the number of cases reaped; failures are non-fatal for the read
+ * that triggered it.
+ */
+export const expireAllStaleRuns = () => callRpc<number>('expire_all_stale_runs', {});
 
 /**
  * Ask the backend to process a saved run. Safe to call again for the same

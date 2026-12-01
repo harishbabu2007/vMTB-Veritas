@@ -52,3 +52,12 @@ From the pre-launch hardening pass (2026-10-03, continued 2026-10-10).
   view and meeting-table grants, and drops `join_mtb_by_code` /
   `restore_case`. Re-opens run state to anyone holding a session id (and
   `get_case_run_state` to anon) and writes through `cases_viewer_safe`.
+
+From the case state machine (2026-12-01, issue #68).
+
+- `20261201_issue68_case_state_machine_rollback.sql` — drops the transition
+  trigger, the computed `case_state` column and both status CHECK constraints,
+  restores `summary_status`'s old `'verified'` default, blanket `UPDATE` on
+  `cases` for `anon`/`authenticated`, the pre-#68 `get_case_run_state()` body
+  and no `expire_all_stale_runs()`. Re-opens the lifecycle to any client
+  write, so `failed → verified` becomes possible again.
