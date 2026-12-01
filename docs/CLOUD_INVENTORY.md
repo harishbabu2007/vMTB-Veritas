@@ -135,8 +135,9 @@ sits in front of `VMTB-CONVERT-DOC2PNG-V2`. It fires a POST at `TARGET_API_URL`
 **deliberately ignores the response or any error from it**, and always returns
 `200 OK` immediately. Nothing in the app calls the real converter route
 directly — it always goes through this wrapper. Case creation
-(`useCreateCase.ts`) calls `/trigger-converter-files-to-png` only as a
-fallback (the normal path is the tracked `start_initial_run` run, which
+(`useCreateCase.ts`) no longer calls `/trigger-converter-files-to-png` at
+all (issue #65): it creates a tracked `case_pipeline_runs` row in the same
+transaction as the case and triggers it with `startRun(run_id)`, which
 reaches this wrapper a different way — see "Edits and pipeline runs" in
 `docs/DOCUMENT_AI_PIPELINE.md`); `Reports.tsx`'s own document edits go
 through that same tracked-run path, not this route directly. This is

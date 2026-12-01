@@ -111,18 +111,27 @@ silently broke MTB create/rename for coordinators.
       a `request_id` plus S3 presigned POST fields, then uploads each
       pending file directly to S3 via `FormData` POST (skipped entirely for
       a text-only case).
-   3. Inserts the `cases` row (`CasesContext.createCase`, initial status
-      `processing`) plus `case_documents` metadata. Unlike the old 3-step
-      flow, this no longer inserts `case_questions` or shares to any MTB at
-      creation time — "questions for experts" and MTB sharing now only
-      happen after the case exists, from the case page (see "Settings tab"
-      and "Add question" below).
-   4. Navigates to `/my-cases` immediately, then **in the background**
-      inserts `case_additional_documents` (the case explanation, if any) and
-      starts the case's first pipeline run (`startInitialRun`/`startRun` in
-      `src/services/pipelineService.ts`; falls back to the older untracked
-      `.../dev/trigger-converter-files-to-png` call if a tracked run
-      couldn't be created) — see `docs/DOCUMENT_AI_PIPELINE.md`.
+   3. Calls `create_case_with_initial_run` (`CasesContext.createCase` →
+      `createCaseWithInitialRun` in `src/services/pipelineService.ts`), which
+      inserts the `cases` row (initial status `processing`), the
+      `case_documents` metadata **and the case's first `pending`
+      `case_pipeline_runs` row (generation 1) in one Postgres transaction** —
+      all-or-nothing, so an interrupted creation chain can never leave a
+      half-made case "In Progress" with nothing processing it (issue #65).
+      Ownership is resolved server-side (`effective_owner_id()`). Unlike the
+      old 3-step flow, this no longer inserts `case_questions` or shares to
+      any MTB at creation time — "questions for experts" and MTB sharing now
+      only happen after the case exists, from the case page (see "Settings
+      tab" and "Add question" below). The case explanation, if any, is
+      written by the same transaction (`case_additional_documents`).
+   4. Navigates to `/my-cases` once that RPC returns, then **in the
+      background** triggers the run (`startRun(runId)` in
+      `src/services/pipelineService.ts`). If the trigger fails — or the tab
+      closes first — the run stays `pending`; `_expire_stale_runs` marks it
+      `failed`/`NOT_STARTED` after 2 minutes and the owner sees "Processing
+      didn't start" with a Retry. Case creation **no longer uses the legacy
+      untracked** `.../dev/trigger-converter-files-to-png` fallback (issue
+      #65) — see `docs/DOCUMENT_AI_PIPELINE.md`.
 
    A case made only of the walkthrough's sample report skips all of this
    (upload, database, pipeline) and just opens `/sample-case`.

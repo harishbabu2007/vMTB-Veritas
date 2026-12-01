@@ -19,11 +19,14 @@ currently **git-untracked** despite being live infrastructure (per the root
 ## The chain, in order
 
 0. **Trigger wrapper (`200-OK-V2`).** The frontend never calls the real
-   converter directly. Case creation (`useCreateCase.ts`) only POSTs to
-   `/trigger-converter-files-to-png` as a fallback, when it couldn't create a
-   tracked `case_pipeline_runs` row first (see "Edits and pipeline runs"
-   below for the normal, tracked path via `start_initial_run`). Either way
-   this route eventually goes through `200-OK-V2`
+   converter directly. Case creation (`useCreateCase.ts`) no longer POSTs to
+   `/trigger-converter-files-to-png` at all (issue #65): it creates the
+   case's tracked `case_pipeline_runs` row in the same transaction as the
+   case (`create_case_with_initial_run`) and triggers it with
+   `startRun(run_id)`, exactly like every later save (see "Edits and
+   pipeline runs" below). The untracked route remains only for legacy
+   callers, and the Lambda's legacy branch is deliberately left in place.
+   Either way this route eventually goes through `200-OK-V2`
    (`main/Cloud Functions/AWS/200-OK-V2/lambda_function.py`). This fires the
    actual request at `VMTB-CONVERT-DOC2PNG-V2` with a 5s socket timeout,
    **deliberately ignores the response or any error from it**, and always
@@ -169,7 +172,8 @@ explicitly here rather than only implicitly in the chain above:
 
 - **`cases.report_status`** (`not_ready → verified`) — a plain "are the
   anonymized files ready" flag. Set to `not_ready` when a run that includes
-  uploads starts (`commit_case_edits`, `start_initial_run`, `retry_case_run`)
+  uploads starts (`commit_case_edits`, `create_case_with_initial_run`,
+  `start_initial_run`, `retry_case_run`)
   and to `verified` by `pipeline_finish_anonymize` (called by
   `VMTB-OCR2ANO-V2`) once no upload run is still waiting to be anonymized.
   **Reports have no owner verification step** — only the AI summary is
@@ -425,7 +429,8 @@ uploads of the run it replaces (minus any removed in the same save).
 | RPC | Refuses with |
 |---|---|
 | `commit_case_edits` | `NOTHING_TO_SAVE` (incl. identical notes), `DOCUMENT_NOT_READY:<name>` (not anonymized yet), `DUPLICATE_DOCUMENT:<name>`, `INVALID_CHANGE`, `CASE_WOULD_BE_EMPTY` (unless `empty_action='archive'`), `NOT_OWNER` |
-| `start_initial_run` | used by case creation (`useCreateCase.ts`) |
+| `start_initial_run` | kept for compatibility; case creation now uses `create_case_with_initial_run` |
+| `create_case_with_initial_run` | creates the case, its documents/notes/MTB shares and the initial `pending` run in ONE transaction (case creation, issue #65); idempotent on `p_session_id` |
 | `start_regeneration` | `RUN_IN_PROGRESS`, `REGENERATION_LIMIT` (5). An edit that supersedes a regeneration refunds it |
 | `retry_case_run` | `NOTHING_TO_RETRY` |
 | `verify_case_summary(case, generation)` | `SUMMARY_NOT_READY` (a run is active), `STALE_GENERATION`, `PATIENT_DETAILS_MISSING` |

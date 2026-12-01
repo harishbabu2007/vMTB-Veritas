@@ -204,6 +204,53 @@ export const retryCaseRun = (caseId: string, sessionId: string) =>
 export const startInitialRun = (caseId: string, sessionId: string) =>
   callRpc<PipelineRun>('start_initial_run', { p_case_id: caseId, p_session_id: sessionId });
 
+export interface CreateCaseInput {
+  caseName: string;
+  cancerType: string;
+  patientName?: string | null;
+  age?: number | null;
+  sex?: string | null;
+  summary?: string | null;
+  requestId?: string | null;
+  /** Per-document metadata for the already-uploaded S3 files. */
+  documents: { type: string; file_name: string; size: string; storage_path: string }[];
+  questions: string[];
+  mtbIds: string[];
+  /** The user-typed case explanation; written as a case_additional_documents row. */
+  caseExplanation?: string | null;
+  /** Client-generated id of the initial pipeline run (idempotency key). */
+  sessionId: string;
+}
+
+export interface CreateCaseResult {
+  /** The full `cases` row as returned by Postgres (snake_case columns). */
+  case: Record<string, unknown>;
+  run: PipelineRun;
+}
+
+/**
+ * Create a case and its first (pending) pipeline run in ONE Postgres
+ * transaction (create_case_with_initial_run, issue #65). All-or-nothing: a
+ * failure leaves nothing behind, and every case is born with a run, so an
+ * interrupted creation can never leave a case "In Progress" with nothing
+ * processing it. The pipeline itself is started separately with startRun().
+ */
+export const createCaseWithInitialRun = (input: CreateCaseInput) =>
+  callRpc<CreateCaseResult>('create_case_with_initial_run', {
+    p_case_name: input.caseName,
+    p_cancer_type: input.cancerType,
+    p_patient_name: input.patientName ?? null,
+    p_patient_age: input.age ?? null,
+    p_patient_sex: input.sex ?? null,
+    p_summary: input.summary ?? null,
+    p_request_id: input.requestId ?? null,
+    p_documents: input.documents,
+    p_questions: input.questions,
+    p_mtb_ids: input.mtbIds,
+    p_case_explanation: input.caseExplanation ?? null,
+    p_session_id: input.sessionId,
+  });
+
 export const getCaseRunState = (caseId: string) =>
   callRpc<CaseRunState>('get_case_run_state', { p_case_id: caseId });
 
