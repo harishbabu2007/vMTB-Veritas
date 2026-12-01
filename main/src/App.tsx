@@ -23,43 +23,39 @@ import { ViewCase } from './pages/ViewCase';
 import { NotFound } from './pages/NotFound';
 import { SampleCase } from './pages/SampleCase';
 import { SampleBoard } from './pages/SampleBoard';
-import { RoleRoute, roleHomePath } from './components/RoleRoute';
+import { RoleRoute } from './components/RoleRoute';
+import { decideRoute } from './auth/routeDecision';
+import { ProfileErrorScreen } from './components/ProfileErrorScreen';
 
+// Root `/`: decides where the visitor goes next via the single shared
+// decideRoute() -- the same function RoleRoute uses (issue #70), so the
+// "signed in? profile loaded? registration finished? role allowed?" chain
+// exists in exactly one place.
 function AuthRedirect() {
-  const { isAuthenticated, loading, isInPasswordRecovery, registrationComplete, role } = useAuth();
+  const { authState } = useAuth();
   const location = useLocation();
 
-  // registrationComplete === null means "still checking" for a signed-in
-  // user, same as `loading` -- an abandoned Google signup (a real session,
-  // no finished profile) must not flash through to /my-cases while that
-  // check is still in flight. Once registration is complete, `role` gets
-  // the same "still checking" treatment before it's used to pick a home.
-  if (loading || (isAuthenticated && (registrationComplete === null || (registrationComplete && role === null)))) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-text-muted">Loading...</div>
-      </div>
-    );
-  }
+  const decision = decideRoute(authState, location);
 
-  // Allow user to stay on /reset-password during password recovery
-  if (isInPasswordRecovery && location.pathname === '/reset-password') {
-    return null;
+  switch (decision.kind) {
+    case 'loading':
+      return (
+        <div className="min-h-screen flex items-center justify-center">
+          <div className="text-text-muted">Loading...</div>
+        </div>
+      );
+    case 'retry':
+      // Profile load failed (or the role is missing): show the retry
+      // screen instead of redirecting to /signup.
+      return <ProfileErrorScreen reason={decision.reason} />;
+    case 'render':
+      // Recovery hash on /reset-password: let the reset page stay up.
+      return null;
+    case 'redirect':
+      // `replace` is set where the old guards replaced (e.g. /signup) and
+      // absent for the plain root → home/login hops.
+      return <Navigate to={decision.to} replace={decision.replace} />;
   }
-
-  // Also check for recovery hash in URL - prevents redirect before PASSWORD_RECOVERY event fires
-  if (location.pathname === '/reset-password' && location.hash.includes('access_token')) {
-    return null;
-  }
-
-  // Signed in but never finished registration (e.g. Google auth completed,
-  // then the tab closed before the WhatsApp OTP step) -- send them back to
-  // pick up signup where they left off, not into the app.
-  if (isAuthenticated && registrationComplete === false) {
-    return <Navigate to="/signup" replace />;
-  }
-
-  return <Navigate to={isAuthenticated ? roleHomePath(role) : "/login"} />;
 }
 
 function AuthRecoveryHandler() {

@@ -1,19 +1,26 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useReducer, useRef, ReactNode } from 'react';
 import { supabase } from '../Supabase/client';
 import { THEME_CACHE_PREFIX } from '../utils/themeStorage';
+import {
+  authReducer,
+  currentSession,
+  type AuthState,
+  type AuthUser,
+  type UserRole,
+} from '../auth/authState';
 
-type AuthUser = { id: string; email: string | null; name?: string; profession?: string | null; avatarKey?: string | null };
-
-export type UserRole = 'clinician' | 'site_data_coordinator' | 'mtb_expert';
-
-// 'unknown' while the profile row hasn't been checked yet for the current
-// session (a brief window right after sign-in, or at app boot). Route
-// gates (App.tsx) must treat 'unknown' like `loading` -- not "complete" --
-// or an abandoned Google signup (a real Supabase session with no finished
-// `profiles` row) would slip straight into the app before the check lands.
-type RegistrationStatus = 'unknown' | 'complete' | 'incomplete';
+export type { AuthUser, UserRole };
 
 interface AuthContextType {
+  // The single typed auth value everything below is derived from
+  // (main/src/auth/authState.ts). Route guards read it and pass it to
+  // decideRoute(); pages should keep using the derived fields.
+  authState: AuthState;
+  // All of the fields below are DERIVED from the one AuthState value
+  // (main/src/auth/authState.ts); their names and semantics are unchanged
+  // so pages using them didn't have to change (issue #70, suggested fix 4).
+  // `isAuthenticated` is true only for a session Supabase has confirmed --
+  // the localStorage-cached user is display-only while booting.
   isAuthenticated: boolean;
   user: AuthUser | null;
   loading: boolean;
@@ -35,6 +42,9 @@ interface AuthContextType {
   // Signup.tsx calls this right after writing the real values to `profiles`
   // so the very next route guard (RoleRoute) sees them immediately.
   setKnownRole: (role: UserRole, linkedClinicianId?: string | null) => void;
+  // The `profile_error` state's retry: re-runs the profile check instead
+  // of sending the user to /signup (issue #70, suggested fix 2).
+  retryProfileLoad: () => void;
   updateAvatarKey: (avatarKey: string | null) => void;
   updateProfileInfo: (name: string, profession: string | null) => void;
   login: (email: string, password: string) => Promise<void>;
@@ -87,48 +97,186 @@ const readStoredUser = (): AuthUser | null => {
   }
 };
 
+// Initial reducer state: booting, with the cached user kept for display
+// only. It can no longer satisfy `isAuthenticated` by itself (issue #70,
+// problem 4) — Supabase has to confirm the session first. Skipped on
+// /reset-password with a recovery hash, as before, to avoid racing the
+// recovery flow.
+function initAuthState(): AuthState {
+  const onResetPasswordWithHash =
+    typeof window !== 'undefined' &&
+    window.location.pathname === '/reset-password' &&
+    window.location.hash.includes('access_token');
+  return { phase: 'booting', cachedUser: onResetPasswordWithHash ? null : readStoredUser() };
+}
+
+const toAuthUser = (u: { id: string; email?: string | null; user_metadata?: Record<string, unknown> }): AuthUser => ({
+  id: u.id,
+  email: u.email ?? null,
+  name: u.user_metadata?.name as string | undefined,
+});
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isInPasswordRecovery, setIsInPasswordRecovery] = useState(false);
-  const [registrationStatus, setRegistrationStatus] = useState<RegistrationStatus>('unknown');
-  const [role, setRole] = useState<UserRole | null>(null);
-  const [linkedClinicianId, setLinkedClinicianId] = useState<string | null>(null);
-  const isAuthenticated = !!user;
-  const registrationComplete = registrationStatus === 'unknown' ? null : registrationStatus === 'complete';
+  const [state, dispatch] = useReducer(authReducer, undefined, initAuthState);
+
+  // Latest state for the event handlers registered once on mount (they
+  // must not re-subscribe on every render).
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  // One profile fetch per user id: auth events (TOKEN_REFRESHED, a
+  // repeated SIGNED_IN) re-deliver the same user and must not refetch --
+  // or reset a check that already resolved -- for it.
+  const profileLoadUserIdRef = useRef<string | null>(null);
+
+  // ---- Derived from the single state value (old context fields) ----
+  const session = currentSession(state);
+  const loading = state.phase === 'booting';
+  const isInPasswordRecovery = state.phase === 'password_recovery';
+  // Cached user shows while booting (name display), but never counts as
+  // signed in.
+  const user = state.phase === 'booting' ? state.cachedUser : (session?.user ?? null);
+  const isAuthenticated = session !== null;
+  const registrationComplete =
+    session?.phase === 'ready' ? true : session?.phase === 'registration_incomplete' ? false : null;
+  const role =
+    session?.phase === 'ready' || session?.phase === 'registration_incomplete' ? session.role : null;
+  const linkedClinicianId =
+    session?.phase === 'ready' || session?.phase === 'registration_incomplete'
+      ? session.linkedClinicianId
+      : null;
   const effectiveOwnerId = role === 'site_data_coordinator' ? linkedClinicianId : (user?.id ?? null);
-  // Which user id `registrationStatus` currently reflects, so a stale
-  // status from a previous user can't briefly apply to a newly-signed-in
-  // one before its own check resolves.
-  const registrationUserIdRef = useRef<string | null>(null);
 
-  // Auth events (TOKEN_REFRESHED, a repeated SIGNED_IN, another tab's storage
-  // write) re-deliver the same user. Keep the existing object in that case so
-  // everything keyed on `user` doesn't treat it as a new login and refetch.
-  // The event payload usually lacks the profile name, so keep the one already
-  // loaded rather than blanking it.
-  const setUserIfChanged = (next: AuthUser | null) => {
-    setUser(prev => {
-      if (!next) return prev === null ? prev : null;
-      if (!prev || prev.id !== next.id) return next;
-      const merged = { ...next, name: next.name ?? prev.name, profession: next.profession ?? prev.profession, avatarKey: next.avatarKey ?? prev.avatarKey };
-      return prev.email === merged.email && prev.name === merged.name && prev.profession === merged.profession && prev.avatarKey === merged.avatarKey ? prev : merged;
-    });
-  };
+  // Keep the cached user in sync with what's on screen (and cleared on
+  // sign-out), replacing the scattered storeUser() calls. While booting we
+  // don't touch storage at all: a tab opening /reset-password starts with
+  // no cached user and must not wipe the key out from under other tabs
+  // before Supabase has even answered here.
+  useEffect(() => {
+    if (loading) return;
+    storeUser(user);
+  }, [user, loading]);
 
-  const updateAvatarKey = (avatarKey: string | null) => {
-    setUser(prev => (prev ? { ...prev, avatarKey } : prev));
-  };
+  // Reset the per-user profile fetch guard whenever we leave the signed-in
+  // phases, so the next sign-in (or TOKEN_REFRESHED) always runs a fresh
+  // profile load. No path can leave a stale id here and wedge the UI on
+  // "Loading...".
+  useEffect(() => {
+    if (!isAuthenticated) profileLoadUserIdRef.current = null;
+  }, [isAuthenticated]);
 
-  // Keeps the cached name/profession in sync after a profile edit so the
-  // meeting join link (which carries name/role) never uses stale values.
-  const updateProfileInfo = (name: string, profession: string | null) => {
-    setUser(prev => {
-      if (!prev) return prev;
-      const next = { ...prev, name, profession };
-      storeUser(next);
-      return next;
-    });
+  // Same round trip the old name-only fetch already made; now also decides
+  // whether registration (WhatsApp verification) is complete for this
+  // session, from the one server-set `whatsapp_verified` column -- not
+  // from whether a `profiles` row merely exists (backfillProfileFromMetadata
+  // below can create a bare row, e.g. from a Google account's display name,
+  // for a signup that was never actually finished).
+  //
+  // The outcome is classified, not blanket-applied (issue #70, problems
+  // 1-3):
+  //   - a *failed read* (network, timeout, RLS) → profile_error, retryable.
+  //     It never means "registration incomplete" and never triggers a
+  //     write: a flaky connection must not bounce a finished clinician to
+  //     /signup, and a failed read must not cause a write.
+  //   - a genuinely *missing row* (PostgREST PGRST116) → backfill from auth
+  //     metadata, then registration_incomplete('no_profile_row').
+  //   - row exists but unverified → registration_incomplete('not_verified').
+  //   - verified but roleless → profile_error('missing_role'): show the
+  //     data problem instead of silently defaulting to 'clinician'.
+  const loadProfile = async (id: string) => {
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('full_name, profession, avatar_key, whatsapp_verified, role, linked_clinician_id')
+        .eq('id', id)
+        .single();
+      const profile = data as {
+        full_name?: string;
+        profession?: string | null;
+        avatar_key?: string | null;
+        whatsapp_verified?: boolean | null;
+        role?: UserRole | null;
+        linked_clinician_id?: string | null;
+      } | null;
+
+      if (error) {
+        if (error.code === 'PGRST116') {
+          // No profile row at all: the signup never finished. Backfill what
+          // we can from auth metadata (a write on a *successful* read of a
+          // genuinely absent row -- not on an error).
+          await backfillProfileFromMetadata(id);
+          dispatch({
+            type: 'PROFILE_LOADED',
+            userId: id,
+            profile: { status: 'incomplete', reason: 'no_profile_row', role: null, linkedClinicianId: null },
+          });
+          return;
+        }
+        // Anything else -- network failure, timeout, RLS hiccup -- is a
+        // retryable load failure, nothing more. Crucially: no backfill, no
+        // 'incomplete'.
+        dispatch({ type: 'PROFILE_FAILED', userId: id, reason: 'load_failed' });
+        return;
+      }
+
+      if (!profile) {
+        // Defensive: .single() reports zero rows as PGRST116, but treat a
+        // silent null the same way.
+        await backfillProfileFromMetadata(id);
+        dispatch({
+          type: 'PROFILE_LOADED',
+          userId: id,
+          profile: { status: 'incomplete', reason: 'no_profile_row', role: null, linkedClinicianId: null },
+        });
+        return;
+      }
+
+      const name = profile.full_name;
+      const profession = profile.profession ?? null;
+      if (name) {
+        dispatch({
+          type: 'USER_PATCHED',
+          patch: { name, profession, avatarKey: profile.avatar_key ?? null },
+        });
+      } else {
+        // Row exists but has no display name yet: fill it from auth
+        // metadata. The read succeeded, so writing here is fine.
+        await backfillProfileFromMetadata(id);
+      }
+
+      if (!profile.whatsapp_verified) {
+        dispatch({
+          type: 'PROFILE_LOADED',
+          userId: id,
+          profile: {
+            status: 'incomplete',
+            reason: 'not_verified',
+            role: profile.role ?? null,
+            linkedClinicianId: profile.linked_clinician_id ?? null,
+          },
+        });
+        return;
+      }
+
+      if (!profile.role) {
+        dispatch({ type: 'PROFILE_FAILED', userId: id, reason: 'missing_role' });
+        return;
+      }
+
+      dispatch({
+        type: 'PROFILE_LOADED',
+        userId: id,
+        profile: {
+          status: 'ready',
+          role: profile.role,
+          linkedClinicianId: profile.linked_clinician_id ?? null,
+        },
+      });
+    } catch (_err) {
+      // Unexpected throw (not a handled PostgrestError): same retryable
+      // failure. Never 'incomplete', never a write.
+      dispatch({ type: 'PROFILE_FAILED', userId: id, reason: 'load_failed' });
+    }
   };
 
   const backfillProfileFromMetadata = async (id: string) => {
@@ -153,13 +301,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }, { onConflict: 'id' });
 
       if (fullName || profession) {
-        setUser(prev => {
-          if (!prev) return prev;
-          const changed = (fullName && prev.name !== fullName) || (profession && prev.profession !== profession);
-          if (!changed) return prev;
-          const next = { ...prev, name: fullName ?? prev.name, profession: profession ?? prev.profession };
-          storeUser(next);
-          return next;
+        dispatch({
+          type: 'USER_PATCHED',
+          // undefined fields are ignored by the patch: only overwrite what
+          // the metadata actually carries.
+          patch: { name: fullName, profession },
         });
       }
     } catch (_err) {
@@ -167,152 +313,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  // Same round trip the old name-only fetch already made; now also decides
-  // whether registration (WhatsApp verification) is complete for this
-  // session, from the one server-set `whatsapp_verified` column -- not
-  // from whether a `profiles` row merely exists (backfillProfileFromMetadata
-  // below can create a bare row, e.g. from a Google account's display name,
-  // for a signup that was never actually finished).
-  const loadProfile = async (id: string) => {
-    try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('full_name, profession, avatar_key, whatsapp_verified, role, linked_clinician_id')
-        .eq('id', id)
-        .single();
-      const profile = data as {
-        full_name?: string;
-        profession?: string | null;
-        avatar_key?: string | null;
-        whatsapp_verified?: boolean | null;
-        role?: UserRole | null;
-        linked_clinician_id?: string | null;
-      } | null;
-      if (error || !profile) {
-        setRegistrationStatus('incomplete');
-        await backfillProfileFromMetadata(id);
-        return;
-      }
-      const name = profile.full_name;
-      const profession = profile.profession ?? null;
-      if (name) {
-        setUser(prev => {
-          if (!prev) return prev;
-          if (prev.name === name && prev.profession === profession && prev.avatarKey === (profile.avatar_key ?? null)) return prev;
-          const next = { ...prev, name, profession, avatarKey: profile.avatar_key ?? null };
-          storeUser(next);
-          return next;
-        });
-      } else {
-        await backfillProfileFromMetadata(id);
-      }
-      setRole(profile.role ?? 'clinician');
-      setLinkedClinicianId(profile.linked_clinician_id ?? null);
-      setRegistrationStatus(profile.whatsapp_verified ? 'complete' : 'incomplete');
-    } catch (_err) {
-      // Ignore missing profile; keep auth working without name
-      setRegistrationStatus('incomplete');
-      await backfillProfileFromMetadata(id);
-    }
-  };
-
-  // Wraps loadProfile so a status left over from a different user (or from
-  // this same user's previous session) can't be read as this session's
-  // answer while the fresh check is still in flight.
   const beginProfileLoad = (id: string) => {
-    if (registrationUserIdRef.current !== id) {
-      registrationUserIdRef.current = id;
-      setRegistrationStatus('unknown');
-      setRole(null);
-      setLinkedClinicianId(null);
-    }
+    if (profileLoadUserIdRef.current === id) return;
+    profileLoadUserIdRef.current = id;
     return loadProfile(id);
   };
 
-  const markRegistrationComplete = () => setRegistrationStatus('complete');
+  const retryProfileLoad = () => {
+    const id = currentSession(stateRef.current)?.user.id;
+    if (!id) return;
+    dispatch({ type: 'RETRY_PROFILE' });
+    loadProfile(id);
+  };
+
+  const markRegistrationComplete = () => dispatch({ type: 'REGISTRATION_COMPLETED' });
 
   const setKnownRole = (newRole: UserRole, newLinkedClinicianId: string | null = null) => {
-    setRole(newRole);
-    setLinkedClinicianId(newLinkedClinicianId);
+    dispatch({ type: 'SET_KNOWN_ROLE', role: newRole, linkedClinicianId: newLinkedClinicianId });
+  };
+
+  const updateAvatarKey = (avatarKey: string | null) => {
+    dispatch({ type: 'USER_PATCHED', patch: { avatarKey } });
+  };
+
+  // Keeps the cached name/profession in sync after a profile edit so the
+  // meeting join link (which carries name/role) never uses stale values.
+  const updateProfileInfo = (name: string, profession: string | null) => {
+    dispatch({ type: 'USER_PATCHED', patch: { name, profession } });
   };
 
   useEffect(() => {
-    // Check if we're on reset-password page with a hash (recovery link)
-    const isOnResetPasswordWithHash = 
-      typeof window !== 'undefined' && 
-      window.location.pathname === '/reset-password' && 
-      window.location.hash.includes('access_token');
-
-    // Load cached user immediately to avoid flicker while Supabase initializes
-    // BUT skip if on reset-password with hash to avoid race condition
-    if (!isOnResetPasswordWithHash) {
-      const cachedUser = readStoredUser();
-      if (cachedUser) {
-        setUser(cachedUser);
-      }
-    }
-
-    let initialSessionHandled = false;
-
     // Subscribe to auth state changes - this handles initial session load AND subsequent changes
     const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
-      // Debug logging removed for security (F9)
-      
       // Track PASSWORD_RECOVERY event specifically
       if (event === 'PASSWORD_RECOVERY') {
-        // Debug logging removed for security (F9)
-        setIsInPasswordRecovery(true);
-      } else if (event === 'SIGNED_OUT') {
-        // Reset recovery flag when user signs out
-        setIsInPasswordRecovery(false);
+        dispatch({ type: 'RECOVERY_STARTED', user: session?.user ? toAuthUser(session.user) : null });
       }
-      
+
       const u = session?.user;
       if (u) {
-        const userData = { id: u.id, email: u.email ?? null, name: (u as any)?.user_metadata?.name };
-        setUserIfChanged(userData);
-        storeUser(userData);
+        dispatch({ type: 'SESSION_LOADED', user: toAuthUser(u) });
         // Fire-and-forget profile fetch (name + registration status)
         beginProfileLoad(u.id);
-      } else {
-        setUserIfChanged(null);
-        storeUser(null);
-        registrationUserIdRef.current = null;
-        setRegistrationStatus('unknown');
-        setRole(null);
-        setLinkedClinicianId(null);
-      }
-      
-      // Set loading false after initial session check
-      if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
-        if (!initialSessionHandled) {
-          initialSessionHandled = true;
-          setLoading(false);
-        }
+      } else if (event !== 'PASSWORD_RECOVERY') {
+        // No session: SIGNED_OUT, or INITIAL_SESSION reporting none (e.g.
+        // the stored token couldn't be refreshed). SIGNED_OUT always moves
+        // to `signed_out` -- that's correct for a real sign-out, and a
+        // failed refresh should land on /login too.
+        dispatch({ type: 'SIGNED_OUT' });
       }
     });
 
-    // Fallback: If INITIAL_SESSION doesn't fire within 2 seconds, set loading false
-    const fallbackTimeout = setTimeout(() => {
-      if (!initialSessionHandled) {
-        // Debug logging removed for security (F9)
-        initialSessionHandled = true;
-        setLoading(false);
-      }
-    }, 2000);
-
-    // Listen for user info changes from other tabs
+    // Listen for user info changes from other tabs. This only ever patches
+    // the details of a session we already confirmed -- it never signs this
+    // tab out (real sign-outs reach every tab through Supabase's own
+    // SIGNED_OUT event over BroadcastChannel), and it never grants access
+    // on its own (issue #70, problem 4). A stored user for a *different*
+    // id is ignored: the auth event for that switch will handle it.
     const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === AUTH_USER_STORAGE_KEY) {
-        const newUser = readStoredUser();
-        setUserIfChanged(newUser);
-      }
+      if (e.key !== AUTH_USER_STORAGE_KEY) return;
+      const sessionUser = currentSession(stateRef.current)?.user;
+      if (!sessionUser) return;
+      const newUser = readStoredUser();
+      if (!newUser || newUser.id !== sessionUser.id) return;
+      dispatch({ type: 'USER_PATCHED', patch: newUser });
     };
 
     window.addEventListener('storage', handleStorageChange);
 
     return () => {
-      clearTimeout(fallbackTimeout);
       authSub.subscription.unsubscribe();
       window.removeEventListener('storage', handleStorageChange);
     };
@@ -323,9 +392,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (error) throw error;
     const u = data.user;
     if (u) {
-      const userData = { id: u.id, email: u.email ?? null, name: (u as any)?.user_metadata?.name };
-      setUser(userData);
-      storeUser(userData);
+      dispatch({ type: 'SESSION_LOADED', user: toAuthUser(u) });
       // Fire-and-forget profile name fetch to avoid blocking UI
       beginProfileLoad(u.id);
     }
@@ -335,8 +402,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanCountryCode = countryCode.replace(/\D/g, '');
     const cleanPhoneNumber = phoneNumber.replace(/\D/g, '');
     const fullPhone = `${cleanCountryCode}${cleanPhoneNumber}`;
-    
-    
+
+
     // Step 1: resolve the phone number to its sign-in email, server-side.
     //
     // The browser used to look the profile up itself and then ask the Edge
@@ -378,9 +445,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const u = data.user;
     if (u) {
-      const userData = { id: u.id, email: u.email ?? null, name: (u as any)?.user_metadata?.name };
-      setUser(userData);
-      storeUser(userData);
+      dispatch({ type: 'SESSION_LOADED', user: toAuthUser(u) });
       beginProfileLoad(u.id);
     }
   };
@@ -390,10 +455,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanCountryCode = countryCode.replace(/\D/g, '');
     const cleanPhoneNumber = phoneNumber.replace(/\D/g, '');
     const phoneE164 = `+${cleanCountryCode}${cleanPhoneNumber}`;
-    
-    
-    const { error } = await supabase.auth.signInWithOtp({ 
-      phone: phoneE164 
+
+
+    const { error } = await supabase.auth.signInWithOtp({
+      phone: phoneE164
     });
     if (error) throw error;
   };
@@ -403,9 +468,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanCountryCode = countryCode.replace(/\D/g, '');
     const cleanPhoneNumber = phoneNumber.replace(/\D/g, '');
     const phoneE164 = `+${cleanCountryCode}${cleanPhoneNumber}`;
-    
-    
-    const { error, data } = await supabase.auth.verifyOtp({ 
+
+
+    const { error, data } = await supabase.auth.verifyOtp({
       phone: phoneE164,
       token: otpCode,
       type: 'sms'
@@ -413,9 +478,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (error) throw error;
     const u = data.user;
     if (u) {
-      const userData = { id: u.id, email: u.email ?? null, name: (u as any)?.user_metadata?.name };
-      setUser(userData);
-      storeUser(userData);
+      dispatch({ type: 'SESSION_LOADED', user: toAuthUser(u) });
       // Fire-and-forget profile name fetch to avoid blocking UI
       beginProfileLoad(u.id);
     }
@@ -445,9 +508,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (error) throw error;
     const u = data.user;
     if (u) {
-      const userData = { id: u.id, email: u.email ?? null, name, profession: profession ?? null };
-      setUser(userData);
-      storeUser(userData);
+      dispatch({ type: 'SESSION_LOADED', user: { id: u.id, email: u.email ?? null, name, profession: profession ?? null } });
       // Create profile record. whatsapp_number stays out of this: it is
       // server-owned and only verify_whatsapp_otp writes it, after an OTP
       // check (20261003_profiles_identity_server_owned.sql). It still rides
@@ -474,13 +535,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       console.error('[AUTH] Error during supabase.auth.signOut():', err);
     } finally {
-      setUser(null);
-      storeUser(null);
-      setIsInPasswordRecovery(false);
-      registrationUserIdRef.current = null;
-      setRegistrationStatus('unknown');
-      setRole(null);
-      setLinkedClinicianId(null);
+      dispatch({ type: 'SIGNED_OUT' });
       if (canUseStorage()) {
         try {
           window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);
@@ -502,7 +557,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const value = useMemo(() => ({ isAuthenticated, user, loading, isInPasswordRecovery, registrationComplete, role, linkedClinicianId, effectiveOwnerId, markRegistrationComplete, setKnownRole, updateAvatarKey, updateProfileInfo, login, loginWithPhone, sendPhoneOtp, verifyPhoneOtp, signInWithGoogle, signup, requestPasswordReset, logout }), [isAuthenticated, user, loading, isInPasswordRecovery, registrationComplete, role, linkedClinicianId, effectiveOwnerId]);
+  const value = useMemo(() => ({ authState: state, isAuthenticated, user, loading, isInPasswordRecovery, registrationComplete, role, linkedClinicianId, effectiveOwnerId, markRegistrationComplete, setKnownRole, retryProfileLoad, updateAvatarKey, updateProfileInfo, login, loginWithPhone, sendPhoneOtp, verifyPhoneOtp, signInWithGoogle, signup, requestPasswordReset, logout }), [state, isAuthenticated, user, loading, isInPasswordRecovery, registrationComplete, role, linkedClinicianId, effectiveOwnerId]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
