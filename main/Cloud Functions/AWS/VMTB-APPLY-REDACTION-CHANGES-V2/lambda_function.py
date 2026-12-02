@@ -38,9 +38,9 @@ from supabase import create_client, Client
 
 import redaction_core
 from redaction_core import RunSuperseded
+import s3_keys
 
 S3_BUCKET = "vmtb-bedrock-qwen-bucket-v2"
-ANONYMIZED_PREFIX = "ANO_NNCMFAGSSS_22246_"
 
 # /extract (VMTB-EXTRACT-SUMMARIZE-V2) and /trigger-converter-files-to-png
 # (200-OK-V2 -> VMTB-CONVERT-DOC2PNG-V2). Both run far longer than the 5s we
@@ -106,7 +106,7 @@ def apply_removals(case_id, request_id):
             continue
         renamed = []
         # The finished anonymized file, and the raw upload if it was never converted.
-        for filename in {f"{ANONYMIZED_PREFIX}{row['document_name']}.pdf", row["file_name"]}:
+        for filename in {s3_keys.anonymized_filename(row['document_name']), row["file_name"]}:
             new_key = redaction_core.soft_delete_data_file(s3, S3_BUCKET, request_id, filename)
             if new_key:
                 renamed.append(new_key)
@@ -182,7 +182,6 @@ def lambda_handler(event, context):
                     render=lambda name=name: redaction_core.regenerate_document_pdf(
                         s3, S3_BUCKET, supabase, case_id, request_id, name),
                     generation=generation,
-                    anonymized_prefix=ANONYMIZED_PREFIX,
                     is_current=lambda: redaction_core.pipeline_is_current(supabase, run_id),
                     created_by=run.get("created_by"),
                     log=log,

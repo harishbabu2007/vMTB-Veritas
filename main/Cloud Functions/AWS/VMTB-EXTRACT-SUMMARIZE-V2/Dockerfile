@@ -25,6 +25,7 @@ COPY requirements.txt ${LAMBDA_TASK_ROOT}/
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy function code
+COPY s3_keys.py ${LAMBDA_TASK_ROOT}/
 COPY document_listing.py ${LAMBDA_TASK_ROOT}/
 COPY redaction_core.py ${LAMBDA_TASK_ROOT}/
 COPY lambda_function.py ${LAMBDA_TASK_ROOT}/

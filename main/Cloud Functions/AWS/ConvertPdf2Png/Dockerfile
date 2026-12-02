@@ -51,6 +51,7 @@ COPY requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
 
 # ---------------- Lambda function code ----------------
+COPY s3_keys.py .
 COPY lambda_function.py .
 
 # ---------------- Lambda entrypoint ----------------

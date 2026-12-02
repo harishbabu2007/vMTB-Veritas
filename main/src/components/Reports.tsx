@@ -5,7 +5,7 @@ import { Modal } from './Modal';
 import { VoiceRecorder } from './VoiceRecorder';
 import { DocumentWorkspace, WorkspaceDocument } from './documents/DocumentWorkspace';
 import { invalidateRedactionSource } from './documents/useRedactionSource';
-import { ReportFile, fetchReportFiles, fetchSignedKeys, toDocumentName } from '../services/redactionService';
+import { ReportFile, fetchReportFiles, fetchSignedKeys } from '../services/redactionService';
 import {
   AdditionalDocument,
   SessionSnapshot,
@@ -314,20 +314,10 @@ export function Reports({ caseData, isOwner, onCaseChange, snapshotGeneration = 
         setError(null);
         return;
       }
-      const [files, removed] = await Promise.all([
-        fetchReportFiles(caseData.requestId),
-        supabase.from('case_documents').select('document_name, deleted_at').eq('case_id', caseData.id),
-      ]);
-      if (removed.error) throw removed.error;
-      // Removals are committed to the database first; the S3 file is only
-      // renamed once processing gets to it. Filter by the database so a
-      // removed document never reappears in between.
-      // A name removed and later re-added (same file name) is live again.
-      const liveNames = new Set((removed.data || []).filter((r) => !r.deleted_at).map((r) => r.document_name as string));
-      const removedSet = new Set(
-        (removed.data || []).filter((r) => r.deleted_at && !liveNames.has(r.document_name)).map((r) => r.document_name as string)
-      );
-      setReports(files.filter((f) => !removedSet.has(toDocumentName(f.filename).replace(/\.[^./]+$/, ''))));
+      // Issue #72: the Lambda already derives this list from live
+      // case_documents rows, so nothing to reconcile here.
+      const files = await fetchReportFiles(caseData.requestId);
+      setReports(files);
       hasLoadedReportsRef.current = true;
       setError(null);
 

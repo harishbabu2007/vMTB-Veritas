@@ -20,17 +20,14 @@ which (a) dropped every finished document from the summary whenever a new
 upload was mid-conversion, and (b) summarized deleted documents, because
 their originals outlive the delete.
 """
-import re
 from typing import Dict, Iterable, List, Tuple
 
-ANONYMIZED_PREFIX = "ANO_NNCMFAGSSS_22246_"
-DELETE_PREFIX = "DELETE_NNCMFAGSSS_22246_"
-
-_PAGE_RE = re.compile(r"page_(\d+)\.png$")
+import s3_keys
+from s3_keys import ANONYMIZED_PREFIX, DELETE_PREFIX
 
 
 def _strip_anonymized(name: str) -> str:
-    return name[len(ANONYMIZED_PREFIX):] if name.startswith(ANONYMIZED_PREFIX) else name
+    return s3_keys.strip_anonymized(name)
 
 
 def _pages_by_folder(keys: Iterable[str], prefix: str) -> Dict[str, List[Tuple[int, str]]]:
@@ -42,10 +39,10 @@ def _pages_by_folder(keys: Iterable[str], prefix: str) -> Dict[str, List[Tuple[i
         parts = key[len(prefix):].split("/")
         if len(parts) != 2:
             continue
-        match = _PAGE_RE.fullmatch(parts[1])
-        if not match:
+        page_num = s3_keys.page_image_number(parts[1])
+        if page_num is None:
             continue
-        folders.setdefault(parts[0], []).append((int(match.group(1)), key))
+        folders.setdefault(parts[0], []).append((page_num, key))
     return folders
 
 
@@ -60,8 +57,8 @@ def plan_documents(request_id: str, data_keys: Iterable[str], originals_keys: It
     still excluded.
     """
     removed = set(removed)
-    data_prefix = f"uploads/{request_id}/data/"
-    originals_prefix = f"uploads/{request_id}/originals/"
+    data_prefix = s3_keys.data_prefix(request_id)
+    originals_prefix = s3_keys.originals_prefix(request_id)
     data_keys = list(data_keys)
 
     data_pages = _pages_by_folder(data_keys, data_prefix)
