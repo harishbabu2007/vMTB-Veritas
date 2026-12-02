@@ -78,11 +78,22 @@ Two Edge Functions, both server-side only (the browser never calls Gupshup
 directly):
 
 - **`send_whatsapp_otp`** — generates a 6-digit code, stores only its
-  SHA-256 hash in `whatsapp_otps`, sends it via Gupshup's WhatsApp template
-  API.
-- **`verify_whatsapp_otp`** — a single multiplexed endpoint keyed by
-  `payload.action` (or its absence):
-  - *(default, signup completion)* — verifies the OTP, sets the account
+  SHA-256 hash plus a `purpose` in `whatsapp_otps`, sends it via Gupshup's
+  WhatsApp template API. Also sweeps rows older than a day (the one-time
+  backfill of that sweep is in
+  `supabase/migrations/20261202_issue71_otp_purpose_and_cleanup.sql`), so
+  expired and already-used codes do not accumulate. `purpose` is one of
+  `login | signup | reset | verify`; an unknown or missing one is stored as
+  NULL rather than rejected, so a client that predates the column still
+  works.
+- **`verify_whatsapp_otp`** — one endpoint, but **`payload.action` is
+  required**: a missing or unknown `action` is a `400`, never a guess. (It
+  used to infer the job from which other fields were present — no `action`
+  plus no `user_id`/`email`/`password` meant login, and anything else fell
+  through to signup, so a malformed request could silently take the wrong
+  branch or return `{success: true}` for doing nothing.) The handler is a
+  `switch (action)` with one branch per action:
+  - `action: 'signup'` *(signup completion)* — verifies the OTP, sets the account
     password, confirms the phone in `auth.users`, upserts `profiles`
     (Step B3) with `whatsapp_verified: true` plus, if present in the
     request, `role`/`linked_clinician_id` (see "Account roles" in
@@ -90,7 +101,9 @@ directly):
     columns are ever written). Step B3 now returns a real error response if
     the upsert fails, instead of silently returning `{success: true}` (fixed
     2026-09-27 — the earlier silent-failure meant a role choice could be
-    dropped with no signal to the user).
+    dropped with no signal to the user). Called both by the signup page and
+    by an existing account verifying/changing its number (the profile
+    dialog), hence it accepts purpose `signup` or `verify`.
 
     **Deployment history worth knowing, because it caused a real bug.** Until
     2026-09-27 the *deployed* copy was version 19, last updated 2026-09-18 —
@@ -117,23 +130,58 @@ directly):
   - `action: 'reset_verify'` / `action: 'reset_password'` — the
     forgot-password flow's OTP-verify and password-set steps.
 
+  The three code-consuming actions (`login`, `signup`, `reset_verify`) share
+  one check-and-claim routine (`checkAndClaimOtp`) that walks the row's
+  lifecycle in order — **purpose → expired → attempts → hash → atomic
+  claim**. Purpose is checked first and does not consume an attempt: a code
+  requested for one flow is refused by another flow's action for the same
+  number (`login → login`, `reset_verify → reset`, `signup → signup|verify`),
+  which is defence in depth on top of the phone number. Rows with a NULL
+  purpose (written before issue #71) skip the binding.
+
 Client wrappers for all of the above: `main/src/services/whatsappOtp.ts`
-(`sendWhatsAppOTP`, `verifyWhatsAppOTPForExistingUser`,
+(`sendWhatsAppOTP(phone, purpose)`, `verifyWhatsAppOTPForExistingUser`,
 `verifyWhatsAppOTPForLogin`, `verifyWhatsAppOTPForReset`,
 `completePasswordReset`, `isPhoneNumberRegistered`,
 `extractEdgeFunctionError` for parsing Edge Function error bodies into
 user-facing strings, `findClinicianByPhone` — looks up a clinician profile
 by WhatsApp number for the Site Data Coordinator signup step, see "Account
-roles" in `docs/CASE_AND_MTB_WORKFLOW.md`).
+roles" in `docs/CASE_AND_MTB_WORKFLOW.md`). Every verify wrapper now sends
+an explicit `action`; none of them rely on the server inferring one.
+
+### One shared client OTP flow (issue #71)
+
+The enter-phone → send → wait → enter-6-digits → verify sequence used to be
+written out five times, each copy with its own `otp[6]`/`loading`/`error`/
+`resendCooldown`/step state and two different cooldown implementations. It
+now lives in two shared pieces:
+
+- **`main/src/hooks/useOtpFlow.ts`** — `useOtpFlow({ send, verify,
+  cooldownSeconds })`, an explicit state machine:
+  `idle → sending → sent (cooldownUntil) → verifying → verified |
+  error(kind)`, with error kinds `wrong_code | expired |
+  too_many_attempts | incomplete | network` and a single timestamp-based
+  resend cooldown.
+  Screens supply the `send`/`verify` calls (bound to their phone number and
+  purpose) and keep their own outer step/navigation state and toasts.
+- **`main/src/components/OtpCodeInput.tsx`** — the six-box input: digits
+  only, one per box, Backspace steps back, paste fills the remaining boxes,
+  autofocus, per-box `aria-label`, sizes `sm` (profile dialog) / `md` /
+  `lg`.
+
+Used by all five screens: `Login.tsx`, `Signup.tsx`, `ForgotPassword.tsx`,
+`VerifyWhatsApp.tsx` and the profile dialog in `components/Layout.tsx`.
 
 ### Pages wired to these flows
 
 `Login.tsx`, `Signup.tsx`, `AuthCallback.tsx`, `VerifyWhatsApp.tsx` (a
 standalone re-verification page for phone numbers not collected at signup),
 `ForgotPassword.tsx` (4 steps: phone → otp → reset → success;
-`ResetPassword.tsx` is a thin wrapper around it). `CheckYourEmail.tsx` (a
-generic "check your email" confirmation screen) also exists but is not
-routed or imported anywhere — see `docs/LEGACY_AND_KNOWN_ISSUES.md`.
+`ResetPassword.tsx` is a thin wrapper around it), and the WhatsApp-number
+field of the profile dialog in `components/Layout.tsx` (change number →
+code → save). `CheckYourEmail.tsx` (a generic "check your email"
+confirmation screen) also exists but is not routed or imported anywhere —
+see `docs/LEGACY_AND_KNOWN_ISSUES.md`.
 
 ### Theme (light / dark / system)
 

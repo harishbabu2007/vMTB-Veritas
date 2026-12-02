@@ -3,6 +3,8 @@ import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { supabase } from '../Supabase/client';
 import { showToast } from '../utils/toast';
 import { sendWhatsAppOTP, verifyWhatsAppOTPForExistingUser, isPhoneNumberRegistered, findClinicianByPhone } from '../services/whatsappOtp';
+import { OtpCodeInput, type OtpCodeInputHandle } from '../components/OtpCodeInput';
+import { useOtpFlow } from '../hooks/useOtpFlow';
 import { useAuth } from '../context/AuthContext';
 import { roleHomePath } from '../components/RoleRoute';
 import { PasswordInput } from '../components/PasswordInput';
@@ -112,17 +114,76 @@ export function Signup() {
   const [googleEmail, setGoogleEmail] = useState('');
   const [googleUserId, setGoogleUserId] = useState('');
 
-  // OTP verification state
+  // OTP verification state: the sub-flow itself lives in the shared hook
+  // (issue #71); `step` stays here because it drives the whole page.
   const [step, setStep] = useState<SignupStep>('google-gate');
-  const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const otpInputsRef = useRef<(HTMLInputElement | null)[]>([]);
-  // Synchronous in-flight latch for the OTP submit. `loading` can't do this
-  // job on its own: it's a React state update, so two clicks dispatched
-  // before the re-render both pass a `loading` check and both consume the
-  // OTP. The server's atomic claim then rejects the loser, which surfaces as
+  const otpInputRef = useRef<OtpCodeInputHandle>(null);
+  // Synchronous in-flight latch for the OTP submit. React state can't do this
+  // job on its own: it's a state update, so two clicks dispatched before the
+  // re-render both pass a `loading` check and both consume the OTP. The
+  // server's atomic claim then rejects the loser, which surfaces as
   // "This OTP has already been used" over a signup that actually succeeded.
   const verifyInFlightRef = useRef(false);
+
+  const getFullPhone = () => {
+    const cleanCode = countryCode.replace(/\D/g, '');
+    const cleanNum = phoneNumber.replace(/\D/g, '');
+    return `${cleanCode}${cleanNum}`;
+  };
+
+  const otpFlow = useOtpFlow({
+    send: (phone) => sendWhatsAppOTP(phone, 'signup'),
+    verify: async (otpString) => {
+      const fullPhone = getFullPhone();
+      const phoneE164 = `+${fullPhone}`;
+      // Forced here too, not just kept in sync live by the Role-change
+      // effect above -- belt-and-braces so the value actually written can
+      // never drift from the locked label regardless of how `profession`
+      // state got here.
+      const finalProfession = accessRole === 'site_data_coordinator' ? SDC_PROFESSION_LABEL : profession;
+      // Same reasoning as finalProfession: only ever send a linked clinician
+      // for the one role allowed to have one. Sending a stale id alongside a
+      // non-SDC role would trip profiles_linked_clinician_id_role_check
+      // server-side *after* the OTP had already been consumed, leaving the
+      // user with "Failed to verify OTP" and a dead code.
+      const finalLinkedClinicianId = accessRole === 'site_data_coordinator' ? linkedClinicianId : null;
+
+      // Step 1: Verify OTP and update auth user (password + confirmed phone) & profile via Edge Function
+      const result = await verifyWhatsAppOTPForExistingUser({
+        phone: fullPhone,
+        otp: otpString,
+        userId: googleUserId,
+        password: password,
+        phoneE164: phoneE164,
+        fullName: name,
+        profession: finalProfession,
+        hospital: hospital,
+        role: accessRole || undefined,
+        linkedClinicianId: finalLinkedClinicianId,
+      });
+
+      if (!result.success) {
+        return { success: false, error: result.error || 'Failed to verify OTP' };
+      }
+
+      // The Edge Function's own upsert (service-role key, identity-checked)
+      // is the sole authoritative write for profiles.role/linked_clinician_id
+      // -- it now correctly fails `result.success` above if that write
+      // itself failed, so no redundant client-side upsert is needed here.
+      showToast.success('Account created successfully!');
+
+      // Step 2: User is already authenticated via Google OAuth — navigate directly to the
+      // role's home. AuthContext's own registration-status/role state runs off auth *events*,
+      // not table writes, so it doesn't know this just-finished signup is complete (or which
+      // role was chosen) yet; without these two calls, RoleRoute would see the stale
+      // "incomplete"/"clinician-default" status and bounce back to /signup or the wrong home.
+      const finalRole = accessRole || 'clinician';
+      setKnownRole(finalRole, finalLinkedClinicianId);
+      markRegistrationComplete();
+      navigate(roleHomePath(finalRole), { replace: true });
+      return { success: true };
+    },
+  });
 
   // Initialize from Google state if available
   useEffect(() => {
@@ -165,21 +226,6 @@ export function Signup() {
     }
   }, [isAuthenticated, registrationComplete, role, navigate]);
 
-  // Handle resend cooldown timer
-  useEffect(() => {
-    if (resendCooldown > 0) {
-      const timer = setTimeout(() => setResendCooldown(resendCooldown - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [resendCooldown]);
-
-  // Focus first OTP input when step changes to OTP
-  useEffect(() => {
-    if (step === 'otp') {
-      otpInputsRef.current[0]?.focus();
-    }
-  }, [step]);
-
   const handleGoogleAuth = async () => {
     setError(null);
     setGoogleLoading(true);
@@ -190,12 +236,6 @@ export function Signup() {
       setError(message);
       setGoogleLoading(false);
     }
-  };
-
-  const getFullPhone = () => {
-    const cleanCode = countryCode.replace(/\D/g, '');
-    const cleanNum = phoneNumber.replace(/\D/g, '');
-    return `${cleanCode}${cleanNum}`;
   };
 
   const handleSendOTP = async (e: React.FormEvent) => {
@@ -290,7 +330,7 @@ export function Signup() {
         return;
       }
 
-      const result = await sendWhatsAppOTP(fullPhone);
+      const result = await otpFlow.sendOtp(fullPhone);
       
       if (!result.success) {
         setError(result.error || 'Failed to send OTP');
@@ -299,7 +339,6 @@ export function Signup() {
       
       showToast.success('OTP sent to your WhatsApp');
       setStep('otp');
-      setResendCooldown(60);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to send OTP';
       setError(message);
@@ -309,138 +348,34 @@ export function Signup() {
   };
 
   const handleResendOTP = async () => {
-    if (resendCooldown > 0) return;
-    
-    setLoading(true);
-    try {
-      const fullPhone = getFullPhone();
-      const result = await sendWhatsAppOTP(fullPhone);
-      
-      if (!result.success) {
-        showToast.error(result.error || 'Failed to resend OTP');
-        return;
-      }
-      
-      showToast.success('OTP resent to your WhatsApp');
-      setResendCooldown(60);
-      setOtp(['', '', '', '', '', '']);
-      otpInputsRef.current[0]?.focus();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to resend OTP';
-      showToast.error(message);
-    } finally {
-      setLoading(false);
-    }
-  };
+    if (!otpFlow.canResend) return;
 
-  const handleOtpChange = (index: number, value: string) => {
-    if (!/^\d*$/.test(value)) return;
-    
-    const newOtp = [...otp];
-    newOtp[index] = value.slice(-1);
-    setOtp(newOtp);
-    
-    if (value && index < 5) {
-      otpInputsRef.current[index + 1]?.focus();
-    }
-  };
+    const result = await otpFlow.resendOtp(getFullPhone());
 
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent) => {
-    if (e.key === 'Backspace' && !otp[index] && index > 0) {
-      otpInputsRef.current[index - 1]?.focus();
+    if (!result.success) {
+      showToast.error(result.error || 'Failed to resend OTP');
+      return;
     }
-  };
 
-  const handleOtpPaste = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    const pastedData = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-    if (pastedData) {
-      const newOtp = [...otp];
-      for (let i = 0; i < pastedData.length && i < 6; i++) {
-        newOtp[i] = pastedData[i];
-      }
-      setOtp(newOtp);
-      const focusIndex = Math.min(pastedData.length, 5);
-      otpInputsRef.current[focusIndex]?.focus();
-    }
+    showToast.success('OTP resent to your WhatsApp');
+    otpInputRef.current?.focus();
   };
 
   const handleVerifyOTP = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    const otpString = otp.join('');
-    if (otpString.length !== 6) {
-      setError('Please enter the complete 6-digit OTP');
-      return;
-    }
 
     if (verifyInFlightRef.current) return;
     verifyInFlightRef.current = true;
-
-    setError(null);
-    setLoading(true);
-
     try {
-      const fullPhone = getFullPhone();
-      const phoneE164 = `+${fullPhone}`;
-      // Forced here too, not just kept in sync live by the Role-change
-      // effect above -- belt-and-braces so the value actually written can
-      // never drift from the locked label regardless of how `profession`
-      // state got here.
-      const finalProfession = accessRole === 'site_data_coordinator' ? SDC_PROFESSION_LABEL : profession;
-      // Same reasoning as finalProfession: only ever send a linked clinician
-      // for the one role allowed to have one. Sending a stale id alongside a
-      // non-SDC role would trip profiles_linked_clinician_id_role_check
-      // server-side *after* the OTP had already been consumed, leaving the
-      // user with "Failed to verify OTP" and a dead code.
-      const finalLinkedClinicianId = accessRole === 'site_data_coordinator' ? linkedClinicianId : null;
-
-      // Step 1: Verify OTP and update auth user (password + confirmed phone) & profile via Edge Function
-      const result = await verifyWhatsAppOTPForExistingUser({
-        phone: fullPhone,
-        otp: otpString,
-        userId: googleUserId,
-        password: password,
-        phoneE164: phoneE164,
-        fullName: name,
-        profession: finalProfession,
-        hospital: hospital,
-        role: accessRole || undefined,
-        linkedClinicianId: finalLinkedClinicianId,
-      });
-
-      if (!result.success) {
-        setError(result.error || 'Failed to verify OTP');
-        return;
-      }
-
-      // The Edge Function's own upsert (service-role key, identity-checked)
-      // is the sole authoritative write for profiles.role/linked_clinician_id
-      // -- it now correctly fails `result.success` above if that write
-      // itself failed, so no redundant client-side upsert is needed here.
-      showToast.success('Account created successfully!');
-
-      // Step 2: User is already authenticated via Google OAuth — navigate directly to the
-      // role's home. AuthContext's own registration-status/role state runs off auth *events*,
-      // not table writes, so it doesn't know this just-finished signup is complete (or which
-      // role was chosen) yet; without these two calls, RoleRoute would see the stale
-      // "incomplete"/"clinician-default" status and bounce back to /signup or the wrong home.
-      const finalRole = accessRole || 'clinician';
-      setKnownRole(finalRole, finalLinkedClinicianId);
-      markRegistrationComplete();
-      navigate(roleHomePath(finalRole), { replace: true });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to create account';
-      setError(message);
+      await otpFlow.verifyOtp();
     } finally {
-      setLoading(false);
       verifyInFlightRef.current = false;
     }
   };
 
   const handleBackToForm = () => {
     setStep('form');
-    setOtp(['', '', '', '', '', '']);
+    otpFlow.reset();
     setError(null);
   };
 
@@ -756,49 +691,42 @@ export function Signup() {
 
               <form onSubmit={handleVerifyOTP} className="space-y-6">
                 <div>
-                  <label className="block text-sm font-medium text-text mb-4 text-center">
+                  <label htmlFor="otp-0" className="block text-sm font-medium text-text mb-4 text-center">
                     Enter 6-Digit OTP
                   </label>
-                  <div className="flex justify-center gap-2" onPaste={handleOtpPaste}>
-                    {otp.map((digit, index) => (
-                      <input
-                        key={index}
-                        ref={(el) => (otpInputsRef.current[index] = el)}
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={1}
-                        value={digit}
-                        onChange={(e) => handleOtpChange(index, e.target.value)}
-                        onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                        className="w-12 h-12 text-center text-lg font-semibold border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-0"
-                      />
-                    ))}
-                  </div>
+                  <OtpCodeInput
+                    ref={otpInputRef}
+                    value={otpFlow.otp}
+                    onChange={otpFlow.setOtp}
+                    disabled={otpFlow.isVerifying}
+                    autoFocus
+                    size="lg"
+                  />
                 </div>
 
-                {error && (
+                {otpFlow.error && (
                   <div className="text-sm text-danger bg-danger-bg p-3 rounded-lg text-center">
-                    {error}
+                    {otpFlow.error.message}
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  disabled={loading || otp.join('').length !== 6}
+                  disabled={otpFlow.isVerifying || !otpFlow.isComplete}
                   className="w-full text-on-solid py-2.5 rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed bg-primary-solid hover:bg-primary-solid-hover"
                 >
-                  {loading ? 'Verifying...' : 'Verify & Create Account'}
+                  {otpFlow.isVerifying ? 'Verifying...' : 'Verify & Create Account'}
                 </button>
 
                 <div className="text-center space-y-3">
                   <button
                     type="button"
                     onClick={handleResendOTP}
-                    disabled={resendCooldown > 0 || loading}
-                    className={`block text-sm font-medium transition ${resendCooldown > 0 ? 'text-text-subtle' : 'text-link'}`}
+                    disabled={!otpFlow.canResend || otpFlow.busy}
+                    className={`block text-sm font-medium transition ${!otpFlow.canResend ? 'text-text-subtle' : 'text-link'}`}
                   >
-                    {resendCooldown > 0 
-                      ? `Resend OTP in ${resendCooldown}s` 
+                    {otpFlow.cooldown > 0 
+                      ? `Resend OTP in ${otpFlow.cooldown}s` 
                       : 'Resend OTP'}
                   </button>
                   

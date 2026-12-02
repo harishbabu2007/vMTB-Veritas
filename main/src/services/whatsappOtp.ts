@@ -59,6 +59,18 @@ export async function extractEdgeFunctionError(
 }
 
 /**
+ * What an OTP code is being requested for. Stored on the `whatsapp_otps`
+ * row at send time and checked against the verify `action`, so a code
+ * requested for one flow cannot be replayed into another (issue #71).
+ *
+ * - `login`  -- also makes the server refuse numbers with no account
+ * - `signup` -- completing signup / Google OAuth account creation
+ * - `reset`  -- forgot-password reset_verify
+ * - `verify` -- verifying or changing a WhatsApp number on an existing account
+ */
+export type OtpPurpose = 'login' | 'signup' | 'reset' | 'verify';
+
+/**
  * Sends WhatsApp OTP to the provided phone number.
  *
  * `purpose: 'login'` asks the server to send only to a registered number. A
@@ -68,7 +80,7 @@ export async function extractEdgeFunctionError(
  */
 export async function sendWhatsAppOTP(
   phone: string,
-  purpose?: 'login'
+  purpose?: OtpPurpose
 ): Promise<{ success: boolean; error?: string; code?: string }> {
   try {
     const formattedPhone = formatPhoneNumber(phone);
@@ -126,6 +138,7 @@ export async function verifyWhatsAppOTPAndCreateUser(params: {
       phone: formattedPhone,
       phone_e164: params.phoneE164,
       otp: params.otp,
+      action: 'signup',
       email: params.email,
       password: params.password,
       full_name: params.full_name,
@@ -177,6 +190,7 @@ export async function verifyWhatsAppOTPForExistingUser(params: {
     const payload = {
       phone: formattedPhone,
       otp: params.otp,
+      action: 'signup',
       user_id: params.userId,
       password: params.password,
       phone_e164: params.phoneE164,

@@ -58,6 +58,26 @@ function json(payload: Record<string, unknown>, status = 200): Response {
   });
 }
 
+// Which flow a code is being requested for. Stored on the `whatsapp_otps`
+// row and checked against the verify `action` by verify_whatsapp_otp, so a
+// code requested for one flow cannot be replayed into another (issue #71).
+// An unknown or absent purpose is stored as NULL: codes sent by a client
+// that predates this column still verify (NULL purpose is not checked).
+const KNOWN_PURPOSES = ["login", "signup", "reset", "verify"] as const;
+type OtpPurpose = (typeof KNOWN_PURPOSES)[number];
+
+function normalisePurpose(raw: unknown): OtpPurpose | null {
+  return typeof raw === "string" && (KNOWN_PURPOSES as readonly string[]).includes(raw)
+    ? (raw as OtpPurpose)
+    : null;
+}
+
+// Codes are single-use and short-lived; once expired or claimed nothing ever
+// deletes their row. Swept here, on each new send, rather than by a scheduled
+// job -- this function is the only place codes are created, so the table can
+// never grow faster than this sweep empties it.
+const STALE_OTP_MS = 24 * 60 * 60 * 1000; // rows older than a day
+
 // Every limit below protects a billable send, so a limit we cannot evaluate
 // is treated as exceeded. Failing open here is what lets a database hiccup
 // turn into an unthrottled message flood.
@@ -82,6 +102,7 @@ serve(async (req) => {
     // Normalised before anything else, so the rate limit below cannot be
     // sidestepped by alternating "+9199..." and "9199..." for the same phone.
     const phone = normalisePhone(body?.phone);
+    const purpose = normalisePurpose(body?.purpose);
 
     if (!phone) {
       return json({ error: "phone is required" }, 400);
@@ -153,7 +174,7 @@ serve(async (req) => {
     // above covers it (a refused number writes no OTP row, so the
     // per-phone limit above does not count it), and no code is sent -- or
     // paid for -- for a number with no account.
-    if (body?.purpose === "login") {
+    if (purpose === "login") {
       const { data: owners, error: ownerErr } = await supabase
         .from("profiles")
         .select("id")
@@ -199,12 +220,24 @@ serve(async (req) => {
         Number(Deno.env.get("OTP_EXPIRY_MINUTES") ?? 5) * 60 * 1000
     );
 
+    // Sweep rows that expired or were used more than a day ago. Failure is
+    // logged, not fatal: the code below is still valid and the next send
+    // will try again.
+    const { error: cleanupErr } = await supabase
+      .from("whatsapp_otps")
+      .delete()
+      .lt("created_at", new Date(now - STALE_OTP_MS).toISOString());
+    if (cleanupErr) {
+      console.error("[send_whatsapp_otp] stale-row cleanup failed:", cleanupErr.code);
+    }
+
     // Store OTP. If the row cannot be written, the code would be unverifiable
     // and invisible to the limits above, so nothing is sent.
     const { error: insertErr } = await supabase.from("whatsapp_otps").insert({
       phone,
       otp_hash: otpHash,
       expires_at: expiresAt.toISOString(),
+      purpose,
     });
     if (insertErr) {
       console.error("[send_whatsapp_otp] could not store OTP:", insertErr.code);

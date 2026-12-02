@@ -3,6 +3,8 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { supabase } from '../Supabase/client';
 import { showToast } from '../utils/toast';
 import { sendWhatsAppOTP, verifyWhatsAppOTPForExistingUser } from '../services/whatsappOtp';
+import { OtpCodeInput, type OtpCodeInputHandle } from '../components/OtpCodeInput';
+import { useOtpFlow } from '../hooks/useOtpFlow';
 
 interface LocationState {
   userId: string;
@@ -24,13 +26,12 @@ export function VerifyWhatsApp() {
   // Phone collection state
   const [whatsappNumber, setWhatsappNumber] = useState('');
   
-  // OTP verification state
-  const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [loading, setLoading] = useState(false);
+  // Errors that belong to the page rather than the OTP sub-flow (phone
+  // validation, expired session).
   const [error, setError] = useState<string | null>(null);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const otpInputsRef = useRef<(HTMLInputElement | null)[]>([]);
   const [initialOtpSent, setInitialOtpSent] = useState(false);
+
+  const otpInputRef = useRef<OtpCodeInputHandle>(null);
   
   // Current phone being verified (either from state or newly entered)
   const [currentPhone, setCurrentPhone] = useState<string | null>(null);
@@ -45,30 +46,52 @@ export function VerifyWhatsApp() {
     }
   }, [state?.requiresPhoneCollection, state?.phone]);
 
-  const sendOTPToPhone = useCallback(async (phone: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await sendWhatsAppOTP(phone);
-      
-      if (!result.success) {
-        setError(result.error || 'Failed to send OTP');
-        showToast.error(result.error || 'Failed to send OTP');
-        return false;
+  // The OTP sub-flow (send / cooldown / digits / verify) is the one shared
+  // hook (issue #71); this page keeps its step machine and redirects.
+  const otpFlow = useOtpFlow({
+    send: (phone) => sendWhatsAppOTP(phone, 'verify'),
+    verify: async (otpString) => {
+      if (!currentPhone || !state?.userId) {
+        return { success: false, error: 'Session expired. Please login again.' };
       }
-      
-      showToast.success('OTP sent to your WhatsApp');
-      setResendCooldown(60);
-      return true;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to send OTP';
-      setError(message);
-      showToast.error(message);
+
+      const result = await verifyWhatsAppOTPForExistingUser({
+        phone: currentPhone,
+        otp: otpString,
+        userId: state.userId,
+      });
+
+      if (!result.success) {
+        return { success: false, error: result.error || 'Failed to verify OTP' };
+      }
+
+      // No profile write here. verify_whatsapp_otp has already set
+      // whatsapp_number and whatsapp_verified with the service-role key, as
+      // part of the same call that checked the OTP -- and both columns are
+      // now server-owned, so this update would be rejected
+      // (20261003_profiles_identity_server_owned.sql). It was also silently
+      // ignoring its own error, so a failure here looked like success.
+      showToast.success('WhatsApp verified successfully!');
+      navigate('/my-cases');
+      return { success: true };
+    },
+  });
+
+  const sendOtp = otpFlow.sendOtp;
+
+  const sendOTPToPhone = useCallback(async (phone: string) => {
+    setError(null);
+    const result = await sendOtp(phone);
+
+    if (!result.success) {
+      setError(result.error || 'Failed to send OTP');
+      showToast.error(result.error || 'Failed to send OTP');
       return false;
-    } finally {
-      setLoading(false);
     }
-  }, []);
+
+    showToast.success('OTP sent to your WhatsApp');
+    return true;
+  }, [sendOtp]);
 
   // Redirect if no state provided
   useEffect(() => {
@@ -84,21 +107,6 @@ export function VerifyWhatsApp() {
       sendOTPToPhone(currentPhone);
     }
   }, [step, currentPhone, initialOtpSent, sendOTPToPhone]);
-
-  // Handle resend cooldown timer
-  useEffect(() => {
-    if (resendCooldown > 0) {
-      const timer = setTimeout(() => setResendCooldown(resendCooldown - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [resendCooldown]);
-
-  // Focus first OTP input when step changes to OTP
-  useEffect(() => {
-    if (step === 'verify-otp') {
-      setTimeout(() => otpInputsRef.current[0]?.focus(), 100);
-    }
-  }, [step]);
 
   // Handle phone number submission
   const handlePhoneSubmit = async (e: React.FormEvent) => {
@@ -127,44 +135,10 @@ export function VerifyWhatsApp() {
   };
 
   const handleResendOTP = async () => {
-    if (resendCooldown > 0 || !currentPhone) return;
-    setOtp(['', '', '', '', '', '']);
-    setError(null);
-    otpInputsRef.current[0]?.focus();
-    await sendOTPToPhone(currentPhone);
-  };
-
-  const handleOtpChange = (index: number, value: string) => {
-    if (!/^\d*$/.test(value)) return; // Only allow digits
-    
-    const newOtp = [...otp];
-    newOtp[index] = value.slice(-1); // Only take last character
-    setOtp(newOtp);
-    
-    // Auto-focus next input
-    if (value && index < 5) {
-      otpInputsRef.current[index + 1]?.focus();
-    }
-  };
-
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent) => {
-    if (e.key === 'Backspace' && !otp[index] && index > 0) {
-      otpInputsRef.current[index - 1]?.focus();
-    }
-  };
-
-  const handleOtpPaste = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    const pastedData = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-    if (pastedData) {
-      const newOtp = [...otp];
-      for (let i = 0; i < pastedData.length && i < 6; i++) {
-        newOtp[i] = pastedData[i];
-      }
-      setOtp(newOtp);
-      // Focus the input after the last pasted digit
-      const focusIndex = Math.min(pastedData.length, 5);
-      otpInputsRef.current[focusIndex]?.focus();
+    if (!otpFlow.canResend || !currentPhone) return;
+    const success = await sendOTPToPhone(currentPhone);
+    if (success) {
+      otpInputRef.current?.focus();
     }
   };
 
@@ -172,53 +146,19 @@ export function VerifyWhatsApp() {
     e.preventDefault();
     
     if (!state?.userId || !currentPhone) {
+      otpFlow.clearError();
       setError('Session expired. Please login again.');
       return;
     }
-    
-    const otpString = otp.join('');
-    if (otpString.length !== 6) {
-      setError('Please enter the complete 6-digit OTP');
-      return;
-    }
 
-    setError(null);
-    setLoading(true);
-    
-    try {
-      const result = await verifyWhatsAppOTPForExistingUser({
-        phone: currentPhone,
-        otp: otpString,
-        userId: state.userId,
-      });
-      
-      if (!result.success) {
-        setError(result.error || 'Failed to verify OTP');
-        return;
-      }
-      
-      // No profile write here. verify_whatsapp_otp has already set
-      // whatsapp_number and whatsapp_verified with the service-role key, as
-      // part of the same call that checked the OTP -- and both columns are
-      // now server-owned, so this update would be rejected
-      // (20261003_profiles_identity_server_owned.sql). It was also silently
-      // ignoring its own error, so a failure here looked like success.
-      showToast.success('WhatsApp verified successfully!');
-      navigate('/my-cases');
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to verify OTP';
-      setError(message);
-    } finally {
-      setLoading(false);
-    }
+    await otpFlow.verifyOtp();
   };
 
   const handleBackToPhoneCollection = () => {
     setStep('collect-phone');
-    setOtp(['', '', '', '', '', '']);
+    otpFlow.reset();
     setError(null);
     setInitialOtpSent(false);
-    setResendCooldown(0);
   };
 
   const handleLogout = async () => {
@@ -284,10 +224,10 @@ export function VerifyWhatsApp() {
 
                 <button
                   type="submit"
-                  disabled={loading || !whatsappNumber.trim()}
+                  disabled={otpFlow.isSending || !whatsappNumber.trim()}
                   className="w-full text-on-solid py-2.5 rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed bg-primary-solid hover:bg-primary-solid-hover"
                 >
-                  {loading ? 'Sending OTP...' : 'Send OTP'}
+                  {otpFlow.isSending ? 'Sending OTP...' : 'Send OTP'}
                 </button>
 
                 <div className="text-center">
@@ -321,49 +261,43 @@ export function VerifyWhatsApp() {
 
               <form onSubmit={handleVerifyOTP} className="space-y-6">
                 <div>
-                  <label className="block text-sm font-medium text-text mb-4 text-center">
+                  <label htmlFor="otp-0" className="block text-sm font-medium text-text mb-4 text-center">
                     Enter 6-Digit OTP
                   </label>
-                  <div className="flex justify-center gap-2" onPaste={handleOtpPaste}>
-                    {otp.map((digit, index) => (
-                      <input
-                        key={index}
-                        ref={(el) => (otpInputsRef.current[index] = el)}
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={1}
-                        value={digit}
-                        onChange={(e) => handleOtpChange(index, e.target.value)}
-                        onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                        className="w-12 h-12 text-center text-lg font-semibold border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-0"
-                      />
-                    ))}
-                  </div>
+                  <OtpCodeInput
+                    ref={otpInputRef}
+                    value={otpFlow.otp}
+                    onChange={otpFlow.setOtp}
+                    disabled={otpFlow.isVerifying}
+                    autoFocus
+                    size="lg"
+                    idPrefix="verify-otp"
+                  />
                 </div>
 
-                {error && (
+                {(otpFlow.error?.message || error) && (
                   <div className="text-sm text-danger bg-danger-bg p-3 rounded-lg text-center">
-                    {error}
+                    {otpFlow.error?.message || error}
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  disabled={loading || otp.join('').length !== 6}
+                  disabled={otpFlow.isVerifying || !otpFlow.isComplete}
                   className="w-full text-on-solid py-2.5 rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed bg-primary-solid hover:bg-primary-solid-hover"
                 >
-                  {loading ? 'Verifying...' : 'Verify WhatsApp'}
+                  {otpFlow.isVerifying ? 'Verifying...' : 'Verify WhatsApp'}
                 </button>
 
                 <div className="text-center space-y-3">
                   <button
                     type="button"
                     onClick={handleResendOTP}
-                    disabled={resendCooldown > 0 || loading}
-                    className={`text-sm font-medium transition ${resendCooldown > 0 ? 'text-text-subtle' : 'text-link'}`}
+                    disabled={!otpFlow.canResend || otpFlow.busy}
+                    className={`text-sm font-medium transition ${!otpFlow.canResend ? 'text-text-subtle' : 'text-link'}`}
                   >
-                    {resendCooldown > 0 
-                      ? `Resend OTP in ${resendCooldown}s` 
+                    {otpFlow.cooldown > 0 
+                      ? `Resend OTP in ${otpFlow.cooldown}s` 
                       : 'Resend OTP'}
                   </button>
                   
