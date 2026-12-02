@@ -60,4 +60,6 @@ From the case state machine (2026-12-01, issue #68).
   restores `summary_status`'s old `'verified'` default, blanket `UPDATE` on
   `cases` for `anon`/`authenticated`, the pre-#68 `get_case_run_state()` body
   and no `expire_all_stale_runs()`. Re-opens the lifecycle to any client
-  write, so `failed → verified` becomes possible again.
+  write, so `processing → verified` becomes possible again (it also
+  re-creates `cases_viewer_safe`, re-applying the 2026-10-10 grants that
+  dropping the view would otherwise lose).

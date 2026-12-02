@@ -14,16 +14,18 @@
 --   1. CHECK constraints on both status columns + the DEFAULT fix.
 --   2. `cases.case_state` -- one computed column, the only thing the UI reads:
 --      processing | failed | needs_verification | verified.
---   3. A BEFORE UPDATE trigger: the transition table (verified is reachable
---      only from unverified, so `failed -> verified` is rejected), plus the
---      `verified => verified_generation = content_generation` invariant.
+--   3. A BEFORE UPDATE trigger: the transition table (`processing` cannot
+--      reach `verified` -- only `unverified` and `failed` can), plus the
+--      `verified => verified_generation = content_generation` invariant,
+--      which is what actually protects a verification.
 --   4. Table-level UPDATE on `cases` taken back from anon/authenticated and
 --      re-granted only on the columns the browser actually writes (a
 --      column-level REVOKE alone is a no-op against a table-level GRANT):
 --      the client can no longer write a status directly. Every other writer
---      is a SECURITY DEFINER RPC (or, for the legacy no-run_id Lambda path,
---      service_role), which keeps working -- and is still checked by the
---      trigger.
+--      is a SECURITY DEFINER RPC, which runs as its owner and is still
+--      checked by the trigger. The Lambdas use the ANON key, so the legacy
+--      no-run_id path that wrote `summary_status` directly is now denied --
+--      every caller passes a `run_id` today, so nothing is lost by that.
 --   5. `get_case_run_state()` returns `case_state`, and
 --      `expire_all_stale_runs()` piggy-backed on the cases-list read, so a
 --      dead run stops reading as "processing" without waiting for someone to
@@ -80,12 +82,14 @@ COMMENT ON COLUMN public.cases.case_state IS
 
 -- ---------------------------------------------------------------------------
 -- 3. Transition table, enforced on every write path
---     A trigger rather than per-RPC guards because it also covers the legacy
---     Lambda that writes summary_status directly and any direct table write.
+--     A trigger rather than per-RPC guards: it covers any direct table write
+--     too, not just the RPCs we know about. (The legacy no-run_id Lambda is
+--     stopped one layer earlier, by the grant in section 4.)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.enforce_case_state_transition()
 RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 DECLARE
     v_ok BOOLEAN;
@@ -100,15 +104,18 @@ BEGIN
     --   processing -> unverified | failed
     --   unverified -> processing | verified | failed
     --   verified   -> processing | unverified | failed
-    --   failed     -> processing | unverified
-    -- i.e. everything the RPCs do, except reaching `verified` from anywhere
-    -- but `unverified` -- the issue's `failed -> verified` example, and the
-    -- same hole through `processing`.
+    --   failed     -> processing | unverified | verified
+    -- The one gap closed: `processing` cannot reach `verified`. Everything
+    -- else is what the RPCs actually do -- `failed -> verified` is included
+    -- because save_case_summary_edit(p_verify) makes that hop straight from
+    -- a failed case (Save & Verify on a failed run), and blocking it broke
+    -- that button without protecting anything: the invariant below still
+    -- applies to every route into `verified`.
     v_ok :=
         (OLD.summary_status = 'processing' AND NEW.summary_status IN ('unverified', 'failed'))
      OR (OLD.summary_status = 'unverified' AND NEW.summary_status IN ('processing', 'verified', 'failed'))
      OR (OLD.summary_status = 'verified'   AND NEW.summary_status IN ('processing', 'unverified', 'failed'))
-     OR (OLD.summary_status = 'failed'     AND NEW.summary_status IN ('processing', 'unverified'));
+     OR (OLD.summary_status = 'failed'     AND NEW.summary_status IN ('processing', 'unverified', 'verified'));
 
     IF NOT coalesce(v_ok, false) THEN
         RAISE EXCEPTION 'ILLEGAL_STATE_TRANSITION: % -> %', OLD.summary_status, NEW.summary_status
@@ -119,7 +126,8 @@ BEGIN
     -- Invariant: a verified case is verified at the generation it shows.
     -- verify_case_summary and save_case_summary_edit(p_verify) both write
     -- verified_generation = content_generation; nothing else may claim
-    -- `verified`.
+    -- `verified`. This, not the transition table, is what guards
+    -- `failed -> verified`.
     IF NEW.summary_status = 'verified'
        AND NEW.verified_generation IS DISTINCT FROM NEW.content_generation THEN
         RAISE EXCEPTION 'VERIFIED_AT_WRONG_GENERATION: verified_generation % <> content_generation %',
@@ -132,7 +140,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.enforce_case_state_transition() IS
-    'BEFORE UPDATE trigger on cases: rejects transitions outside the documented state machine (e.g. failed -> verified) and enforces verified => verified_generation = content_generation. Issue #68.';
+    'BEFORE UPDATE trigger on cases: rejects transitions outside the documented state machine (processing -> verified, unknown values) and enforces verified => verified_generation = content_generation on every route into verified. Issue #68.';
 
 DROP TRIGGER IF EXISTS trg_cases_state_transition ON public.cases;
 CREATE TRIGGER trg_cases_state_transition
@@ -151,9 +159,13 @@ CREATE TRIGGER trg_cases_state_transition
 --     and unarchiveCase). Everything else -- the two statuses, generations,
 --     verified_snapshot, first_verified_at -- is RPC territory.
 --
---     service_role keeps its grant (the legacy no-run_id Lambda path), and
---     the SECURITY DEFINER RPCs run as their owner, so both are unaffected;
---     both still go through the trigger above.
+--     The SECURITY DEFINER RPCs run as their owner, so they are unaffected
+--     and still go through the trigger above. service_role keeps its grant.
+--     The Lambdas, though, authenticate with the ANON key, so the legacy
+--     no-run_id path that wrote summary_status straight to `unverified` now
+--     gets permission denied. That is intended: every caller passes a
+--     `run_id` today, and it was the one write into the lifecycle that
+--     skipped the generation checks.
 -- ---------------------------------------------------------------------------
 REVOKE UPDATE ON public.cases FROM anon, authenticated;
 
@@ -272,8 +284,11 @@ from public.cases c;
 --     run whose worker died kept `summary_status = 'processing'` until
 --     somebody opened that case -- My Cases then showed "In Progress" for a
 --     run that was never coming back. Same reap-on-read pattern as #67: the
---     cases-list read calls this first, and it expires runs the same way
---     get_case_run_state does per case.
+--     cases-list read calls this first.
+--
+--     The age cutoffs are deliberately NOT repeated here -- this hands every
+--     live run to _expire_stale_runs() and lets that function decide, so the
+--     two can never drift apart.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.expire_all_stale_runs()
 RETURNS INTEGER
@@ -287,8 +302,7 @@ DECLARE
 BEGIN
     FOR v_case_id IN
         SELECT DISTINCT case_id FROM public.case_pipeline_runs
-        WHERE (status = 'pending' AND created_at < now() - interval '2 minutes')
-           OR (status = 'running' AND updated_at < now() - interval '30 minutes')
+        WHERE status IN ('pending', 'running')
     LOOP
         PERFORM public._expire_stale_runs(v_case_id);
         v_count := v_count + 1;
@@ -298,7 +312,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.expire_all_stale_runs() IS
-    'Expires every stale pipeline run across all cases (same cutoffs as _expire_stale_runs) and marks the affected cases failed. Called by the cases-list read: there is no scheduler, so dead runs are reaped on read. Issue #68.';
+    'Hands every pending/running run to _expire_stale_runs(), which applies the age cutoffs and marks the affected cases failed. Called by the cases-list read: there is no scheduler, so dead runs are reaped on read. Issue #68.';
 
 REVOKE ALL ON FUNCTION public.expire_all_stale_runs() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.expire_all_stale_runs() TO authenticated, service_role;

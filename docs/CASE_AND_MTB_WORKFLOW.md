@@ -191,40 +191,47 @@ Issue #68.
 be archived, and restoring puts the case back exactly as it was.
 
 **Transition table** — every legal `OLD → NEW` pair (anything else, including
-`failed → verified` and `processing → verified`, is rejected by the trigger):
+`processing → verified`, is rejected by the trigger):
 
 | From \ To | `processing` | `unverified` | `verified` | `failed` |
 | --- | --- | --- | --- | --- |
-| `processing` | — | a run wrote the summary (`pipeline_write_summary`, or the legacy no-`run_id` Lambda) | *rejected* | run failed / stale-run expiry / emptied case archived |
+| `processing` | — | a run wrote the summary (`pipeline_write_summary`) | *rejected* | run failed / stale-run expiry / emptied case archived |
 | `unverified` | owner saved edits → new run, or Regenerate | — | `verify_case_summary` | run failed |
 | `verified` | owner saved edits → new run, or Regenerate | owner's manual summary edit (`save_case_summary_edit`) | — | run failed / stale-run expiry |
-| `failed` | Retry (`retry_case_run`) / new save / Regenerate | a run wrote the summary (legacy path) | *rejected* | — |
+| `failed` | Retry (`retry_case_run`) / new save / Regenerate | owner saved the summary (`save_case_summary_edit`) | owner's Save & Verify (`save_case_summary_edit` with `p_verify`) | — |
 
-**Events** (the only writers — all `SECURITY DEFINER` RPCs; the legacy
-`VMTB-EXTRACT-SUMMARIZE-V2` path without a `run_id` writes
-`unverified` directly and is the one non-RPC writer the trigger also allows):
+**Events** (the only writers — all `SECURITY DEFINER` RPCs):
 
 - `create_case_with_initial_run` / `start_initial_run` / `start_regeneration` /
   `retry_case_run` / `commit_case_edits` / `increment_summary_regeneration_count`
   → `processing`
 - `pipeline_write_summary` → `unverified`, `pipeline_fail` → `failed`
-- `save_case_summary_edit` → `unverified` (or `verified` with `p_verify`)
+- `save_case_summary_edit` → `unverified` (Save), or `verified` (Save & Verify,
+  from `unverified` **or** `failed`)
 - `verify_case_summary` → `verified` (requires `unverified`, matching
   `verified_generation = content_generation`, age and sex filled)
 - `_expire_stale_runs` (piggy-backed on every read) → `failed`
 
+The legacy `VMTB-EXTRACT-SUMMARIZE-V2` path without a `run_id` used to write
+`summary_status = 'unverified'` directly, bypassing every generation check.
+The Lambdas authenticate with the **anon** key, and `UPDATE` on those columns
+is now revoked for `anon`, so that path gets permission denied rather than
+being silently allowed. Intended: every caller passes a `run_id` today, so
+nothing that still runs depends on it.
+
 **Invariants** the machine upholds:
 
-- `verified` ⇒ `verified_generation = content_generation` (the trigger
-  rejects anything else).
+- `verified` ⇒ `verified_generation = content_generation` — checked on **every**
+  route into `verified`, including `failed → verified`. This is the invariant
+  that actually protects a verification; the transition table only decides
+  which hops are reachable at all.
 - `processing` ⇒ there is exactly one live (`pending`/`running`) run at
   `content_generation` — upheld by the RPCs, each of which writes its run in
   the same transaction as the status; a read may re-open this by expiring a
   stale run.
-- `failed ⇒ ≠ verified`, i.e. `failed → verified` (and
-  `processing → verified`) are rejected outright by the trigger —
-  verification is only ever reachable from `unverified`. The scenario test
-  in `main/supabase/tests/case_state_machine_test.sql` asserts this.
+- `processing` cannot reach `verified` directly — the one hop the trigger
+  rejects (everything else in the table is legal). The scenario test in
+  `main/supabase/tests/case_state_machine_test.sql` asserts it.
 
 **Reads: one computed state.** The UI never rebuilds the state from raw
 columns: `cases.case_state` is a stored generated column, and both
@@ -249,7 +256,8 @@ stateDiagram-v2
     verified --> unverified: save_case_summary_edit
     verified --> failed: pipeline_fail / stale-run expiry
     failed --> processing: retry_case_run
-    failed --> unverified: pipeline_write_summary (legacy path)
+    failed --> unverified: save_case_summary_edit
+    failed --> verified: save_case_summary_edit (Save & Verify)
     verified --> [*]: archive_case
 ```
 

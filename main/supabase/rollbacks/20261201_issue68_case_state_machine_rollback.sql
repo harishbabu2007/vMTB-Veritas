@@ -14,6 +14,10 @@
 -- rewrote data, so there is nothing to restore. It does re-open the door it
 -- closed -- any client can write any status column directly again -- so
 -- re-apply the migration as soon as the blocking path is fixed.
+--
+-- Note the view: dropping it loses the grants from
+-- 20261010_p1_rpc_and_view_hardening.sql, and a new view picks up the
+-- default privileges, so they are re-applied explicitly below.
 
 
 -- 1. Trigger and function.
@@ -53,7 +57,13 @@ select
   c.verified_snapshot
 from public.cases c;
 
-grant select on public.cases_viewer_safe to authenticated;
+-- A freshly created view takes the default privileges, so without these the
+-- rollback would hand authenticated back INSERT/UPDATE/DELETE on
+-- cases_viewer_safe and undo 20261010_p1_rpc_and_view_hardening.sql (which
+-- is exactly what it did the first time). Same three lines, same order.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.cases_viewer_safe FROM anon, authenticated;
+REVOKE SELECT ON public.cases_viewer_safe FROM anon;
+GRANT  SELECT ON public.cases_viewer_safe TO authenticated;
 
 comment on view public.cases_viewer_safe is
   'Read-only, column-redacted view of cases: patient_name is nulled unless the caller owns the case. Used by every app read path that may be reading a case the caller does not own (CasesContext.getCaseById/fetchCaseRow, MTBDetail''s shared-case list). Not a substitute for enabling RLS on cases -- see docs/DATABASE_SCHEMA.md.';

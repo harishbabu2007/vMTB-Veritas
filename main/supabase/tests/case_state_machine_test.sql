@@ -1,14 +1,19 @@
 -- Scenario tests for 20261201_issue68_case_state_machine.sql (CHECKs, the
 -- computed `case_state`, the transition trigger, the UPDATE grants, and the
--- list-read reaper), run against a REAL database without leaving any trace:
--- the migration and this block run inside one transaction, and the block ends
--- by raising TEST_RESULTS <json>, which aborts it -- seeing that ERROR (with
--- no assertion failure before it) is a PASS; any other error is a failure.
+-- list-read reaper), run against a database without leaving any trace: the
+-- migration and this block run inside one transaction, and the block ends by
+-- raising TEST_RESULTS <json>, which aborts it -- seeing that ERROR (with no
+-- assertion failure before it) is a PASS; any other error is a failure.
 -- Every check below is an ASSERT, so a wrong answer aborts before the raise.
 --
+-- LOCAL STACK ONLY, never `--linked`: the migration does an ALTER TABLE that
+-- rewrites `cases` under an exclusive lock, and that lock is held for the
+-- whole transaction even though it rolls back.
+--
+--   supabase start            (once)
 --   { echo "BEGIN;"; cat ../migrations/20261201_issue68_case_state_machine.sql; \
 --     cat case_state_machine_test.sql; echo "ROLLBACK;"; } > /tmp/run.sql
---   supabase db query --linked -f /tmp/run.sql
+--   supabase db query -f /tmp/run.sql
 --
 -- (Once the migration is applied, run just "BEGIN;" + this file + "ROLLBACK;")
 --
@@ -16,9 +21,9 @@
 -- setting and the `anon`/`authenticated` roles are all used below. The case
 -- row is rolled back with everything else.
 --
--- The headline assertion is T2: `failed -> verified` -- the transition issue
--- #68 names -- is rejected by the database, not by a caller remembering to
--- check.
+-- The headline assertion is T2: `processing -> verified` -- the transition the
+-- trigger is there to stop -- is rejected by the database, not by a caller
+-- remembering to check.
 DO $test$
 DECLARE
     res jsonb := '{}'::jsonb;
@@ -40,30 +45,31 @@ BEGIN
     ASSERT (SELECT case_state FROM public.cases WHERE id = cid) = 'processing',
         format('T1 case_state=%s', (SELECT case_state FROM public.cases WHERE id = cid));
 
-    -- T2 the transition the issue names: failed -> verified is rejected.
-    UPDATE public.cases SET summary_status = 'failed' WHERE id = cid;
-    BEGIN
-        UPDATE public.cases SET summary_status = 'verified' WHERE id = cid;
-        err := 'accepted';
-    EXCEPTION WHEN check_violation THEN err := SQLERRM; END;
-    ASSERT err LIKE 'ILLEGAL_STATE_TRANSITION: failed -> verified%',
-        format('T2 failed->verified: %s', err);
-    ASSERT (SELECT summary_status FROM public.cases WHERE id = cid) = 'failed',
-        'T2 row must be untouched after the rejected transition';
-    err := '';
-
-    -- T3 the other unreachable route into `verified`: processing -> verified.
-    UPDATE public.cases SET summary_status = 'processing' WHERE id = cid;
+    -- T2 the transition the trigger exists for: processing -> verified is
+    --    rejected. Verification has to pass through `unverified` (or come
+    --    from `failed`), never straight out of a run in flight.
     BEGIN
         UPDATE public.cases SET summary_status = 'verified' WHERE id = cid;
         err := 'accepted';
     EXCEPTION WHEN check_violation THEN err := SQLERRM; END;
     ASSERT err LIKE 'ILLEGAL_STATE_TRANSITION: processing -> verified%',
-        format('T3 processing->verified: %s', err);
+        format('T2 processing->verified: %s', err);
+    ASSERT (SELECT summary_status FROM public.cases WHERE id = cid) = 'processing',
+        'T2 row must be untouched after the rejected transition';
     err := '';
 
+    -- T3 failed -> verified is legal: save_case_summary_edit(p_verify) does
+    --    exactly that from a failed case (Save & Verify on a failed run), and
+    --    blocking it broke the button without protecting anything. The
+    --    generation invariant in T5 is what guards this hop.
+    UPDATE public.cases SET summary_status = 'failed' WHERE id = cid;
+    UPDATE public.cases SET summary_status = 'verified',
+                            verified_generation = content_generation WHERE id = cid;
+    ASSERT (SELECT case_state FROM public.cases WHERE id = cid) = 'verified',
+        'T3 failed -> verified at the matching generation must succeed';
+
     -- T4 every transition the RPCs actually make is still allowed.
-    UPDATE public.cases SET summary_status = 'unverified' WHERE id = cid;   -- processing -> unverified
+    UPDATE public.cases SET summary_status = 'unverified' WHERE id = cid;   -- verified -> unverified
     UPDATE public.cases SET summary_status = 'processing' WHERE id = cid;   -- unverified -> processing
     UPDATE public.cases SET summary_status = 'unverified' WHERE id = cid;
     UPDATE public.cases SET summary_status = 'failed' WHERE id = cid;       -- unverified -> failed
@@ -73,8 +79,8 @@ BEGIN
     ASSERT (SELECT summary_status FROM public.cases WHERE id = cid) = 'unverified',
         'T4 legal transitions must all go through';
 
-    -- T5 `verified` is only reachable from `unverified`, and only at the
-    --    generation it claims to have verified.
+    -- T5 `verified` is only reachable with the generation it claims to have
+    --    verified -- including the failed -> verified hop above.
     UPDATE public.cases SET content_generation = 5, summary_generation = 5,
                             verified_generation = NULL WHERE id = cid;
     BEGIN
