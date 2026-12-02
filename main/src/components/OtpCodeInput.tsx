@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 
 /**
  * The shared 6-box OTP input (issue #71).
@@ -53,6 +53,23 @@ export const OtpCodeInput = forwardRef<OtpCodeInputHandle, OtpCodeInputProps>(
     const focusBox = useCallback((index: number) => {
       inputsRef.current[Math.max(0, Math.min(5, index))]?.focus();
     }, []);
+
+    // The boxes are disabled while a verify is in flight, and browsers blur a
+    // focused input the moment it becomes disabled -- without putting focus
+    // back when it is enabled again. So after a wrong code every box was left
+    // unfocused and the user had to click one before typing. Track that
+    // transition and put focus back on the first empty box (box 0 when the
+    // wrong code is still filling all six). Guarded by the ref so it never
+    // fires on mount or while simply typing.
+    const wasDisabled = useRef(false);
+
+    useEffect(() => {
+      if (wasDisabled.current && !disabled) {
+        const firstEmpty = value.findIndex((digit) => !digit);
+        focusBox(firstEmpty === -1 ? 0 : firstEmpty);
+      }
+      wasDisabled.current = !!disabled;
+    }, [disabled, value, focusBox]);
 
     useImperativeHandle(ref, () => ({ focus: (index = 0) => focusBox(index) }), [focusBox]);
 
@@ -118,6 +135,13 @@ export const OtpCodeInput = forwardRef<OtpCodeInputHandle, OtpCodeInputProps>(
             aria-label={`Digit ${index + 1} of 6`}
             onChange={(e) => handleChange(index, e.target.value)}
             onKeyDown={(e) => handleKeyDown(index, e)}
+            // Select the digit on focus: after a failed verify the boxes
+            // still hold the wrong code, and with maxLength={1} the browser
+            // won't type into a filled box unless its content is selected —
+            // so the keystroke replaces the old digit, commit moves focus
+            // (and selection) to the next box, and the new code can be typed
+            // straight over the old one.
+            onFocus={(e) => e.target.select()}
             disabled={disabled}
             autoFocus={autoFocus && index === 0}
             className={`${SIZE_CLASSES[size]} text-center border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-0`}
