@@ -1,10 +1,12 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { showToast } from '../utils/toast';
 import { sendWhatsAppOTP, verifyWhatsAppOTPForLogin } from '../services/whatsappOtp';
 import { supabase } from '../Supabase/client';
 import { PasswordInput } from '../components/PasswordInput';
+import { OtpCodeInput, type OtpCodeInputHandle } from '../components/OtpCodeInput';
+import { useOtpFlow } from '../hooks/useOtpFlow';
 
 type LoginMode = 'password' | 'otp-send' | 'otp-verify';
 
@@ -20,29 +22,51 @@ export function Login() {
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<LoginMode>('password');
 
-  // OTP state
-  const [otp, setOtp] = useState(['', '', '', '', '', '']);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const otpInputsRef = useRef<(HTMLInputElement | null)[]>([]);
-
-  useEffect(() => {
-    if (resendCooldown > 0) {
-      const timer = setTimeout(() => setResendCooldown(resendCooldown - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [resendCooldown]);
-
-  useEffect(() => {
-    if (mode === 'otp-verify') {
-      otpInputsRef.current[0]?.focus();
-    }
-  }, [mode]);
+  const otpInputRef = useRef<OtpCodeInputHandle>(null);
 
   const getFullPhone = () => {
     const cleanCode = countryCode.replace(/\D/g, '');
     const cleanNum = phoneNumber.replace(/\D/g, '');
     return `${cleanCode}${cleanNum}`;
   };
+
+  // The OTP sub-flow (send / cooldown / digits / verify) lives in the one
+  // shared hook; this page keeps its mode switching and its reactions.
+  const otpFlow = useOtpFlow({
+    send: (phone) => sendWhatsAppOTP(phone, 'login'),
+    verify: async (otpString) => {
+      // Step 1: Call Edge Function to verify OTP and obtain login token
+      const result = await verifyWhatsAppOTPForLogin({
+        phone: getFullPhone(),
+        otp: otpString,
+      });
+
+      if (!result.success || !result.email || !result.email_otp) {
+        const errStr = (result.error || '').toLowerCase();
+        if (errStr.includes('no account') || errStr.includes('not found')) {
+          showToast.error("No account was found with this phone number. Let's create your account.");
+          navigate('/signup');
+        }
+        return { success: false, error: result.error };
+      }
+
+      // Step 2: Establish client session directly using verifyOtp
+      const { error: authError } = await supabase.auth.verifyOtp({
+        email: result.email,
+        token: result.email_otp,
+        type: 'email',
+      });
+
+      if (authError) {
+        console.error('[Login] verifyOtp session error:', authError);
+        return { success: false, error: 'Failed to establish login session. Please try again.' };
+      }
+
+      showToast.success('Logged in successfully!');
+      navigate('/', { replace: true });
+      return { success: true };
+    },
+  });
 
   const handlePhonePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,150 +122,49 @@ export function Login() {
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setLoading(true);
-    try {
-      const cleanPhone = phoneNumber.replace(/\D/g, '');
-      if (!cleanPhone) {
-        setError('Phone number is required');
-        setLoading(false);
-        return;
-      }
-      
-      const fullPhone = getFullPhone();
-      // The server sends a login code only to a registered number, and says
-      // so when there is no account -- no code is sent (or paid for) then.
-      const result = await sendWhatsAppOTP(fullPhone, 'login');
-
-      if (!result.success && result.code === 'not_registered') {
-        showToast.error("No account was found with this phone number. Let's create your account.");
-        navigate('/signup');
-        return;
-      }
-
-      if (!result.success) {
-        setError(result.error || 'Failed to send OTP');
-        return;
-      }
-      
-      showToast.success('OTP sent to your WhatsApp');
-      setMode('otp-verify');
-      setResendCooldown(60);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to send OTP';
-      setError(message);
-    } finally {
-      setLoading(false);
+    const cleanPhone = phoneNumber.replace(/\D/g, '');
+    if (!cleanPhone) {
+      setError('Phone number is required');
+      return;
     }
+
+    const fullPhone = getFullPhone();
+    // The server sends a login code only to a registered number, and says
+    // so when there is no account -- no code is sent (or paid for) then.
+    const result = await otpFlow.sendOtp(fullPhone);
+
+    if (!result.success && result.code === 'not_registered') {
+      showToast.error("No account was found with this phone number. Let's create your account.");
+      navigate('/signup');
+      return;
+    }
+
+    if (!result.success) {
+      setError(result.error || 'Failed to send OTP');
+      return;
+    }
+
+    showToast.success('OTP sent to your WhatsApp');
+    setMode('otp-verify');
   };
 
   const handleResendOtp = async () => {
-    if (resendCooldown > 0) return;
-    
-    setLoading(true);
-    try {
-      const fullPhone = getFullPhone();
-      const result = await sendWhatsAppOTP(fullPhone, 'login');
-      
-      if (!result.success) {
-        showToast.error(result.error || 'Failed to resend OTP');
-        return;
-      }
-      
-      showToast.success('OTP resent to your WhatsApp');
-      setResendCooldown(60);
-      setOtp(['', '', '', '', '', '']);
-      otpInputsRef.current[0]?.focus();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to resend OTP';
-      showToast.error(message);
-    } finally {
-      setLoading(false);
-    }
-  };
+    if (!otpFlow.canResend) return;
 
-  const handleOtpChange = (index: number, value: string) => {
-    if (!/^\d*$/.test(value)) return;
-    const newOtp = [...otp];
-    newOtp[index] = value.slice(-1);
-    setOtp(newOtp);
-    if (value && index < 5) {
-      otpInputsRef.current[index + 1]?.focus();
-    }
-  };
+    const result = await otpFlow.resendOtp(getFullPhone());
 
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent) => {
-    if (e.key === 'Backspace' && !otp[index] && index > 0) {
-      otpInputsRef.current[index - 1]?.focus();
+    if (!result.success) {
+      showToast.error(result.error || 'Failed to resend OTP');
+      return;
     }
-  };
 
-  const handleOtpPaste = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    const pastedData = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-    if (pastedData) {
-      const newOtp = [...otp];
-      for (let i = 0; i < pastedData.length && i < 6; i++) {
-        newOtp[i] = pastedData[i];
-      }
-      setOtp(newOtp);
-      const focusIndex = Math.min(pastedData.length, 5);
-      otpInputsRef.current[focusIndex]?.focus();
-    }
+    showToast.success('OTP resent to your WhatsApp');
+    otpInputRef.current?.focus();
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    setLoading(true);
-    
-    const otpString = otp.join('');
-    if (otpString.length !== 6) {
-      setError('Please enter the complete 6-digit OTP');
-      setLoading(false);
-      return;
-    }
-    
-    try {
-      const fullPhone = getFullPhone();
-      
-      // Step 1: Call Edge Function to verify OTP and obtain login token
-      const result = await verifyWhatsAppOTPForLogin({
-        phone: fullPhone,
-        otp: otpString,
-      });
-      
-      if (!result.success || !result.email || !result.email_otp) {
-        const errStr = (result.error || '').toLowerCase();
-        if (errStr.includes('no account') || errStr.includes('not found')) {
-          showToast.error("No account was found with this phone number. Let's create your account.");
-          navigate('/signup');
-        } else {
-          setError(result.error || 'The OTP entered is incorrect. Please try again.');
-        }
-        return;
-      }
-      
-      // Step 2: Establish client session directly using verifyOtp
-      const { error: authError } = await supabase.auth.verifyOtp({
-        email: result.email,
-        token: result.email_otp,
-        type: 'email',
-      });
-
-      if (authError) {
-        console.error('[Login] verifyOtp session error:', authError);
-        setError('Failed to establish login session. Please try again.');
-        return;
-      }
-
-      showToast.success('Logged in successfully!');
-      navigate('/', { replace: true });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'OTP verification failed';
-      setError(message);
-    } finally {
-      setLoading(false);
-    }
+    await otpFlow.verifyOtp();
   };
 
   return (
@@ -395,10 +318,10 @@ export function Login() {
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={otpFlow.isSending}
                 className="w-full bg-primary-solid hover:bg-primary-solid-hover text-on-solid py-2.5 rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {loading ? 'Sending OTP...' : 'Send OTP'}
+                {otpFlow.isSending ? 'Sending OTP...' : 'Send OTP'}
               </button>
 
               <button
@@ -420,56 +343,49 @@ export function Login() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-text mb-4 text-center">
+                <label htmlFor="otp-0" className="block text-sm font-medium text-text mb-4 text-center">
                   Enter 6-Digit OTP
                 </label>
-                <div className="flex justify-center gap-2" onPaste={handleOtpPaste}>
-                  {otp.map((digit, index) => (
-                    <input
-                      key={index}
-                      ref={(el) => (otpInputsRef.current[index] = el)}
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={1}
-                      value={digit}
-                      onChange={(e) => handleOtpChange(index, e.target.value)}
-                      onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                      className="w-12 h-12 text-center text-lg font-semibold border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-0"
-                    />
-                  ))}
-                </div>
+                <OtpCodeInput
+                  ref={otpInputRef}
+                  value={otpFlow.otp}
+                  onChange={otpFlow.setOtp}
+                  disabled={otpFlow.isVerifying}
+                  autoFocus
+                  size="lg"
+                />
               </div>
 
-              {error && (
+              {otpFlow.error && (
                 <div className="text-sm text-danger bg-danger-bg p-3 rounded-lg text-center">
-                  {error}
+                  {otpFlow.error.message}
                 </div>
               )}
 
               <button
                 type="submit"
-                disabled={loading || otp.join('').length !== 6}
+                disabled={otpFlow.isVerifying || !otpFlow.isComplete}
                 className="w-full bg-primary-solid hover:bg-primary-solid-hover text-on-solid py-2.5 rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {loading ? 'Verifying...' : 'Verify & Login'}
+                {otpFlow.isVerifying ? 'Verifying...' : 'Verify & Login'}
               </button>
 
               <div className="text-center space-y-3">
                 <button
                   type="button"
                   onClick={handleResendOtp}
-                  disabled={resendCooldown > 0 || loading}
-                  className={`block text-sm font-medium transition ${resendCooldown > 0 ? 'text-text-subtle' : 'text-link'}`}
+                  disabled={!otpFlow.canResend || otpFlow.busy}
+                  className={`block text-sm font-medium transition ${!otpFlow.canResend ? 'text-text-subtle' : 'text-link'}`}
                 >
-                  {resendCooldown > 0 
-                    ? `Resend OTP in ${resendCooldown}s` 
+                  {otpFlow.cooldown > 0 
+                    ? `Resend OTP in ${otpFlow.cooldown}s` 
                     : 'Resend OTP'}
                 </button>
                 
                 <div>
                   <button
                     type="button"
-                    onClick={() => { setMode('otp-send'); setOtp(['', '', '', '', '', '']); setError(null); }}
+                    onClick={() => { setMode('otp-send'); otpFlow.reset(); setError(null); }}
                     className="text-sm font-medium transition text-text-muted"
                   >
                     ← Change phone number

@@ -14,6 +14,8 @@ import { useIsMobile } from '../hooks/useMobile';
 import { useOpenDialog } from '../hooks/useDialogs';
 import { supabase } from '../Supabase/client';
 import { sendWhatsAppOTP, verifyWhatsAppOTPForExistingUser } from '../services/whatsappOtp';
+import { OtpCodeInput, type OtpCodeInputHandle } from './OtpCodeInput';
+import { useOtpFlow } from '../hooks/useOtpFlow';
 import { uploadProfilePhoto } from '../services/profilePhoto';
 
 interface LayoutProps {
@@ -74,13 +76,29 @@ export function Layout({ children, wide = false }: LayoutProps) {
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
 
-  // WhatsApp number change verification state
+  // WhatsApp number change verification state. The OTP sub-flow itself is
+  // the shared hook (issue #71); `whatsappStep` only switches the field
+  // between typing a number and entering the code.
   const [whatsappStep, setWhatsappStep] = useState<'idle' | 'otp-sent'>('idle');
-  const [whatsappOtp, setWhatsappOtp] = useState(['', '', '', '', '', '']);
-  const [whatsappOtpError, setWhatsappOtpError] = useState<string | null>(null);
-  const [whatsappOtpLoading, setWhatsappOtpLoading] = useState(false);
-  const [whatsappResendCooldown, setWhatsappResendCooldown] = useState(0);
-  const whatsappOtpInputsRef = useRef<(HTMLInputElement | null)[]>([]);
+  const whatsappOtpInputRef = useRef<OtpCodeInputHandle>(null);
+
+  const whatsappOtpFlow = useOtpFlow({
+    send: (phone) => sendWhatsAppOTP(phone, 'verify'),
+    verify: async (otpString) => {
+      if (!user?.id) {
+        return { success: false, error: 'You must be signed in to change your number.' };
+      }
+      const result = await verifyWhatsAppOTPForExistingUser({
+        phone: profileWhatsapp.trim(),
+        otp: otpString,
+        userId: user.id,
+      });
+      if (!result.success) {
+        return { success: false, error: result.error || 'Failed to verify OTP' };
+      }
+      return { success: true };
+    },
+  });
 
   // Feedback form state
   const [feedbackType, setFeedbackType] = useState('');
@@ -127,19 +145,11 @@ export function Layout({ children, wide = false }: LayoutProps) {
   const isProfileValid = profileName.trim() && profileProfession.trim() && profileHospital.trim() && profileWhatsapp.trim();
   const [profileError, setProfileError] = useState<string | null>(null);
 
-  // WhatsApp OTP resend cooldown timer
-  useEffect(() => {
-    if (whatsappResendCooldown > 0) {
-      const timer = setTimeout(() => setWhatsappResendCooldown(whatsappResendCooldown - 1), 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [whatsappResendCooldown]);
+  // WhatsApp OTP resend cooldown timer lives in the shared OTP hook now.
 
   const resetWhatsappOtpState = () => {
     setWhatsappStep('idle');
-    setWhatsappOtp(['', '', '', '', '', '']);
-    setWhatsappOtpError(null);
-    setWhatsappResendCooldown(0);
+    whatsappOtpFlow.reset();
   };
 
   const handleSaveProfile = async () => {
@@ -192,13 +202,12 @@ export function Layout({ children, wide = false }: LayoutProps) {
         return;
       }
 
-      const otpResult = await sendWhatsAppOTP(profileWhatsapp.trim());
+      const otpResult = await whatsappOtpFlow.sendOtp(profileWhatsapp.trim());
       if (!otpResult.success) {
         setProfileError(otpResult.error || 'Failed to send OTP. Please try again.');
         return;
       }
       setWhatsappStep('otp-sent');
-      setWhatsappResendCooldown(60);
     } catch (err) {
       console.error('Failed to save profile:', err);
       setProfileError('Failed to save profile. Please try again.');
@@ -209,41 +218,21 @@ export function Layout({ children, wide = false }: LayoutProps) {
 
   const handleVerifyWhatsappOtp = async () => {
     if (!user?.id) return;
-    const otpString = whatsappOtp.join('');
-    if (otpString.length !== 6) {
-      setWhatsappOtpError('Please enter the complete 6-digit OTP');
+
+    const result = await whatsappOtpFlow.verifyOtp();
+    if (!result.success) {
       return;
     }
 
-    setWhatsappOtpError(null);
-    setWhatsappOtpLoading(true);
-    try {
-      const result = await verifyWhatsAppOTPForExistingUser({
-        phone: profileWhatsapp.trim(),
-        otp: otpString,
-        userId: user.id,
-      });
-
-      if (!result.success) {
-        setWhatsappOtpError(result.error || 'Failed to verify OTP');
-        return;
-      }
-
-      // The Edge Function has already written whatsapp_number/whatsapp_verified
-      // server-side — nothing further to save client-side.
-      setOriginalWhatsapp(profileWhatsapp.trim());
-      resetWhatsappOtpState();
-      setProfileSaved(true);
-      setTimeout(() => {
-        setProfileSaved(false);
-        dialog.closeIfOpen('profile');
-      }, 1500);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to verify OTP';
-      setWhatsappOtpError(message);
-    } finally {
-      setWhatsappOtpLoading(false);
-    }
+    // The Edge Function has already written whatsapp_number/whatsapp_verified
+    // server-side — nothing further to save client-side.
+    setOriginalWhatsapp(profileWhatsapp.trim());
+    resetWhatsappOtpState();
+    setProfileSaved(true);
+    setTimeout(() => {
+      setProfileSaved(false);
+      dialog.closeIfOpen('profile');
+    }, 1500);
   };
 
   const handleChangeWhatsappNumber = () => {
@@ -251,46 +240,12 @@ export function Layout({ children, wide = false }: LayoutProps) {
   };
 
   const handleResendWhatsappOtp = async () => {
-    if (whatsappResendCooldown > 0) return;
-    setWhatsappOtp(['', '', '', '', '', '']);
-    setWhatsappOtpError(null);
-    const result = await sendWhatsAppOTP(profileWhatsapp.trim());
+    if (!whatsappOtpFlow.canResend) return;
+    const result = await whatsappOtpFlow.resendOtp(profileWhatsapp.trim());
     if (!result.success) {
-      setWhatsappOtpError(result.error || 'Failed to resend OTP');
       return;
     }
-    setWhatsappResendCooldown(60);
-    whatsappOtpInputsRef.current[0]?.focus();
-  };
-
-  const handleWhatsappOtpChange = (index: number, value: string) => {
-    if (!/^\d*$/.test(value)) return;
-    const newOtp = [...whatsappOtp];
-    newOtp[index] = value.slice(-1);
-    setWhatsappOtp(newOtp);
-    if (value && index < 5) {
-      whatsappOtpInputsRef.current[index + 1]?.focus();
-    }
-  };
-
-  const handleWhatsappOtpKeyDown = (index: number, e: React.KeyboardEvent) => {
-    if (e.key === 'Backspace' && !whatsappOtp[index] && index > 0) {
-      whatsappOtpInputsRef.current[index - 1]?.focus();
-    }
-  };
-
-  const handleWhatsappOtpPaste = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    const pastedData = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-    if (pastedData) {
-      const newOtp = [...whatsappOtp];
-      for (let i = 0; i < pastedData.length && i < 6; i++) {
-        newOtp[i] = pastedData[i];
-      }
-      setWhatsappOtp(newOtp);
-      const focusIndex = Math.min(pastedData.length, 5);
-      whatsappOtpInputsRef.current[focusIndex]?.focus();
-    }
+    whatsappOtpInputRef.current?.focus();
   };
 
   const handleSendFeedback = async () => {
@@ -668,29 +623,25 @@ export function Layout({ children, wide = false }: LayoutProps) {
                   <p className="text-xs mb-2 text-text-muted">
                     Enter the 6-digit code sent to <span className="font-semibold text-text">{profileWhatsapp.trim()}</span>
                   </p>
-                  <div className="flex gap-1.5" onPaste={handleWhatsappOtpPaste}>
-                    {whatsappOtp.map((digit, index) => (
-                      <input
-                        key={index}
-                        ref={(el) => (whatsappOtpInputsRef.current[index] = el)}
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={1}
-                        value={digit}
-                        onChange={(e) => handleWhatsappOtpChange(index, e.target.value)}
-                        onKeyDown={(e) => handleWhatsappOtpKeyDown(index, e)}
-                        className="w-9 h-10 text-center text-sm font-semibold border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-0"
-                      />
-                    ))}
+                  <div className="flex gap-1.5">
+                    <OtpCodeInput
+                      ref={whatsappOtpInputRef}
+                      value={whatsappOtpFlow.otp}
+                      onChange={whatsappOtpFlow.setOtp}
+                      disabled={whatsappOtpFlow.isVerifying}
+                      autoFocus
+                      size="sm"
+                      idPrefix="profile-otp"
+                    />
                   </div>
                   <div className="flex items-center gap-3 mt-1.5">
                     <button
                       type="button"
                       onClick={handleResendWhatsappOtp}
-                      disabled={whatsappResendCooldown > 0}
-                      className={`text-xs font-medium transition ${whatsappResendCooldown > 0 ? 'text-text-subtle' : 'text-link'}`}
+                      disabled={!whatsappOtpFlow.canResend}
+                      className={`text-xs font-medium transition ${!whatsappOtpFlow.canResend ? 'text-text-subtle' : 'text-link'}`}
                     >
-                      {whatsappResendCooldown > 0 ? `Resend in ${whatsappResendCooldown}s` : 'Resend OTP'}
+                      {whatsappOtpFlow.cooldown > 0 ? `Resend in ${whatsappOtpFlow.cooldown}s` : 'Resend OTP'}
                     </button>
                     <button
                       type="button"
@@ -705,11 +656,11 @@ export function Layout({ children, wide = false }: LayoutProps) {
             </div>
           </div>
 
-          {(profileError || whatsappOtpError) && (
+          {(profileError || whatsappOtpFlow.error) && (
             <div className="flex items-start justify-between gap-3 text-sm text-danger bg-danger-bg p-3 rounded-lg border border-danger-border" role="alert">
-              <span>{profileError || whatsappOtpError}</span>
+              <span>{profileError || whatsappOtpFlow.error?.message}</span>
               <DismissButton
-                onClick={() => { setProfileError(null); setWhatsappOtpError(null); }}
+                onClick={() => { setProfileError(null); whatsappOtpFlow.clearError(); }}
                 label="Dismiss error"
               />
             </div>
@@ -729,10 +680,10 @@ export function Layout({ children, wide = false }: LayoutProps) {
             {whatsappStep === 'otp-sent' ? (
               <button
                 onClick={handleVerifyWhatsappOtp}
-                disabled={whatsappOtpLoading || whatsappOtp.join('').length !== 6}
+                disabled={whatsappOtpFlow.isVerifying || !whatsappOtpFlow.isComplete}
                 className="px-5 py-2.5 text-on-solid rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed bg-primary-solid hover:bg-primary-solid-hover"
                               >
-                {whatsappOtpLoading ? 'Verifying...' : profileSaved ? 'Saved!' : 'Verify & Save'}
+                {whatsappOtpFlow.isVerifying ? 'Verifying...' : profileSaved ? 'Saved!' : 'Verify & Save'}
               </button>
             ) : (
             <button

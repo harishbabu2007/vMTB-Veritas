@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { CheckCircle, ShieldCheck } from 'lucide-react';
 import { PasswordInput } from '../components/PasswordInput';
 import { validatePasswordRules } from '../components/PasswordStrength';
 import { sendWhatsAppOTP, verifyWhatsAppOTPForReset, completePasswordReset } from '../services/whatsappOtp';
+import { OtpCodeInput, type OtpCodeInputHandle } from '../components/OtpCodeInput';
+import { useOtpFlow } from '../hooks/useOtpFlow';
 
 export function ForgotPassword() {
   const navigate = useNavigate();
@@ -14,7 +16,6 @@ export function ForgotPassword() {
   // Form State
   const [countryCode, setCountryCode] = useState('91');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
@@ -23,21 +24,8 @@ export function ForgotPassword() {
   const [resetToken, setResetToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resendTimer, setResendTimer] = useState(0);
 
-  // Input refs for 6 OTP boxes
-  const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
-
-  // Timer for OTP resend cooldown
-  useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (resendTimer > 0) {
-      interval = setInterval(() => {
-        setResendTimer((prev) => prev - 1);
-      }, 1000);
-    }
-    return () => clearInterval(interval);
-  }, [resendTimer]);
+  const otpInputRef = useRef<OtpCodeInputHandle>(null);
 
   // Clean full phone number
   const getFullPhone = () => {
@@ -45,6 +33,27 @@ export function ForgotPassword() {
     const cleanPN = phoneNumber.replace(/\D/g, '');
     return `${cleanCC}${cleanPN}`;
   };
+
+  // The OTP sub-flow (send / cooldown / digits / verify) is the one shared
+  // hook (issue #71); this page keeps its own step machine.
+  const otpFlow = useOtpFlow({
+    send: (phone) => sendWhatsAppOTP(phone, 'reset'),
+    verify: async (otpString) => {
+      const res = await verifyWhatsAppOTPForReset({
+        phone: getFullPhone(),
+        otp: otpString,
+      });
+
+      if (!res.success || !res.userId || !res.resetToken) {
+        return { success: false, error: res.error || 'Invalid OTP or account not found' };
+      }
+
+      setUserId(res.userId);
+      setResetToken(res.resetToken);
+      setStep('reset');
+      return { success: true };
+    },
+  });
 
   // STEP 1: Send WhatsApp OTP
   const handleSendOTP = async (e: React.FormEvent) => {
@@ -57,118 +66,24 @@ export function ForgotPassword() {
       return;
     }
 
-    setLoading(true);
-    try {
-      const fullPhone = getFullPhone();
-      const res = await sendWhatsAppOTP(fullPhone);
-      if (!res.success) {
-        throw new Error(res.error || 'Failed to send WhatsApp OTP');
-      }
-      setStep('otp');
-      setResendTimer(60);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to send WhatsApp OTP');
-    } finally {
-      setLoading(false);
+    const res = await otpFlow.sendOtp(getFullPhone());
+    if (!res.success) {
+      setError(res.error || 'Failed to send WhatsApp OTP');
+      return;
     }
+    setStep('otp');
   };
 
   // Resend OTP
   const handleResendOTP = async () => {
-    if (resendTimer > 0 || loading) return;
-    setError(null);
-    setLoading(true);
-    try {
-      const fullPhone = getFullPhone();
-      const res = await sendWhatsAppOTP(fullPhone);
-      if (!res.success) {
-        throw new Error(res.error || 'Failed to resend OTP');
-      }
-      setResendTimer(60);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to resend OTP');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // OTP Box Handlers
-  const handleOtpChange = (index: number, value: string) => {
-    if (value.length > 1) {
-      const pasted = value.replace(/\D/g, '').slice(0, 6);
-      if (pasted.length > 0) {
-        const newOtp = [...otp];
-        for (let i = 0; i < 6; i++) {
-          newOtp[i] = pasted[i] || '';
-        }
-        setOtp(newOtp);
-        const nextFocus = Math.min(pasted.length, 5);
-        otpInputRefs.current[nextFocus]?.focus();
-      }
-      return;
-    }
-
-    const digit = value.replace(/\D/g, '');
-    const newOtp = [...otp];
-    newOtp[index] = digit;
-    setOtp(newOtp);
-
-    if (digit && index < 5) {
-      otpInputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !otp[index] && index > 0) {
-      otpInputRefs.current[index - 1]?.focus();
-    }
-  };
-
-  const handleOtpPaste = (e: React.ClipboardEvent) => {
-    e.preventDefault();
-    const pastedData = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
-    if (pastedData) {
-      const newOtp = [...otp];
-      for (let i = 0; i < 6; i++) {
-        newOtp[i] = pastedData[i] || '';
-      }
-      setOtp(newOtp);
-      const focusIndex = Math.min(pastedData.length, 5);
-      otpInputRefs.current[focusIndex]?.focus();
-    }
+    if (!otpFlow.canResend || otpFlow.busy) return;
+    await otpFlow.resendOtp(getFullPhone());
   };
 
   // STEP 2: Verify OTP
   const handleVerifyOTP = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-
-    const otpString = otp.join('');
-    if (otpString.length < 6) {
-      setError('Please enter the complete 6-digit OTP');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const fullPhone = getFullPhone();
-      const res = await verifyWhatsAppOTPForReset({
-        phone: fullPhone,
-        otp: otpString,
-      });
-
-      if (!res.success || !res.userId || !res.resetToken) {
-        throw new Error(res.error || 'Invalid OTP or account not found');
-      }
-
-      setUserId(res.userId);
-      setResetToken(res.resetToken);
-      setStep('reset');
-    } catch (err: any) {
-      setError(err?.message || 'Failed to verify OTP');
-    } finally {
-      setLoading(false);
-    }
+    await otpFlow.verifyOtp();
   };
 
   // STEP 3: Complete Password Reset
@@ -211,8 +126,8 @@ export function ForgotPassword() {
       setTimeout(() => {
         navigate('/login');
       }, 2500);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to reset password');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset password');
     } finally {
       setLoading(false);
     }
@@ -257,7 +172,7 @@ export function ForgotPassword() {
                         style={{ fontSize: '16px' }}
                         placeholder="91"
                         required
-                        disabled={loading}
+                        disabled={loading || otpFlow.isSending}
                       />
                     </div>
                     <input
@@ -269,7 +184,7 @@ export function ForgotPassword() {
                       style={{ fontSize: '16px' }}
                       placeholder="10-digit phone number"
                       required
-                      disabled={loading}
+                      disabled={loading || otpFlow.isSending}
                     />
                   </div>
                 </div>
@@ -282,10 +197,10 @@ export function ForgotPassword() {
 
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || otpFlow.isSending}
                   className="w-full text-on-solid py-2.5 rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed bg-primary-solid hover:bg-primary-solid-hover"
                 >
-                  {loading ? 'Sending OTP...' : 'Send WhatsApp OTP'}
+                  {loading || otpFlow.isSending ? 'Sending OTP...' : 'Send WhatsApp OTP'}
                 </button>
               </form>
             </>
@@ -309,53 +224,44 @@ export function ForgotPassword() {
 
               <form onSubmit={handleVerifyOTP} className="space-y-6">
                 <div>
-                  <label className="block text-sm font-medium text-text mb-3 text-center">
+                  <label htmlFor="otp-0" className="block text-sm font-medium text-text mb-3 text-center">
                     Enter Verification Code
                   </label>
-                  {/* 6-box OTP Inputs */}
-                  <div className="flex justify-center gap-2" onPaste={handleOtpPaste}>
-                    {otp.map((digit, index) => (
-                      <input
-                        key={index}
-                        ref={(el) => (otpInputRefs.current[index] = el)}
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={digit}
-                        onChange={(e) => handleOtpChange(index, e.target.value)}
-                        onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                        className="w-11 h-12 text-center text-xl font-bold border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition"
-                        disabled={loading}
-                        autoFocus={index === 0}
-                      />
-                    ))}
-                  </div>
+                  <OtpCodeInput
+                    ref={otpInputRef}
+                    value={otpFlow.otp}
+                    onChange={otpFlow.setOtp}
+                    disabled={otpFlow.isVerifying}
+                    autoFocus
+                    size="md"
+                    idPrefix="reset-otp"
+                  />
                 </div>
 
-                {error && (
+                {otpFlow.error && (
                   <div className="text-sm text-danger bg-danger-bg p-3 rounded-lg text-center">
-                    {error}
+                    {otpFlow.error.message}
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  disabled={loading || otp.join('').length < 6}
+                  disabled={otpFlow.isVerifying || !otpFlow.isComplete}
                   className="w-full text-on-solid py-2.5 rounded-lg font-medium transition disabled:opacity-50 disabled:cursor-not-allowed bg-primary-solid hover:bg-primary-solid-hover"
                 >
-                  {loading ? 'Verifying...' : 'Verify OTP'}
+                  {otpFlow.isVerifying ? 'Verifying...' : 'Verify OTP'}
                 </button>
 
                 <div className="text-center pt-2">
-                  {resendTimer > 0 ? (
+                  {otpFlow.cooldown > 0 ? (
                     <p className="text-xs text-text-muted">
-                      Resend code in <span className="font-semibold text-text">{resendTimer}s</span>
+                      Resend code in <span className="font-semibold text-text">{otpFlow.cooldown}s</span>
                     </p>
                   ) : (
                     <button
                       type="button"
                       onClick={handleResendOTP}
-                      disabled={loading}
+                      disabled={otpFlow.busy}
                       className="text-xs font-semibold text-link hover:underline focus:outline-none"
                     >
                       Resend WhatsApp OTP
