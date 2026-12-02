@@ -135,6 +135,13 @@ export const OtpCodeInput = forwardRef<OtpCodeInputHandle, OtpCodeInputProps>(
             aria-label={`Digit ${index + 1} of 6`}
             onChange={(e) => handleChange(index, e.target.value)}
             onKeyDown={(e) => handleKeyDown(index, e)}
+            // Select the digit on focus: after a failed verify the boxes
+            // still hold the wrong code, and with maxLength={1} the browser
+            // won't type into a filled box unless its content is selected —
+            // so the keystroke replaces the old digit, commit moves focus
+            // (and selection) to the next box, and the new code can be typed
+            // straight over the old one.
+            onFocus={(e) => e.target.select()}
             disabled={disabled}
             autoFocus={autoFocus && index === 0}
             className={`${SIZE_CLASSES[size]} text-center border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-0`}
