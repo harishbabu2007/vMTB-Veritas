@@ -6,12 +6,14 @@ import { useRolePrefix } from '../components/RoleRoute';
 
 import { StatusInfoIcon } from '../components/StatusInfoIcon';
 import { useCases } from '../context/CasesContext';
-import { getSummaryStatusMeta } from '../utils/summaryStatus';
+import { getCaseStateMeta } from '../utils/summaryStatus';
 import { supabase } from '../Supabase/client';
 import { useIsMobile } from '../hooks/useMobile';
 import { useTourGroup } from '../hooks/useTourGroup';
 
-const getStatusBadge = getSummaryStatusMeta;
+// One badge source: the computed lifecycle state (issue #68), so this list,
+// the status strip and the MTB board can never disagree about a case.
+const getStatusBadge = getCaseStateMeta;
 
 type CaseView = 'active' | 'archived';
 
@@ -42,7 +44,7 @@ export function MyCases() {
   useTourGroup('mtb_intro', listed);
   useTourGroup(
     'case_status',
-    !loading && view === 'active' && cases.some(c => !c.archivedAt && (c.summaryStatus ?? 'unverified') === 'unverified')
+    !loading && view === 'active' && cases.some(c => !c.archivedAt && c.caseState === 'needs_verification')
   );
 
   // Drag-to-scroll state
@@ -55,7 +57,7 @@ export function MyCases() {
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | undefined;
 
-    const processingExists = cases.some(c => c.summaryStatus === 'processing');
+    const processingExists = cases.some(c => c.caseState === 'processing');
     if (processingExists) {
       interval = setInterval(() => {
         void refreshProcessingCases();
@@ -242,10 +244,10 @@ export function MyCases() {
                     <h3 className="font-medium text-text text-sm line-clamp-1 flex-1 mr-2">
                       {caseItem.caseName}
                     </h3>
-                    <span data-tour={(caseItem.summaryStatus ?? 'unverified') === 'unverified' ? 'case-pending' : undefined} className={`px-2 py-0.5 rounded-full text-xs font-medium flex-shrink-0 ${
-                      getStatusBadge(caseItem.summaryStatus).bg
-                    } ${getStatusBadge(caseItem.summaryStatus).text}`}>
-                      {getStatusBadge(caseItem.summaryStatus).label}
+                    <span data-tour={caseItem.caseState === 'needs_verification' ? 'case-pending' : undefined} className={`px-2 py-0.5 rounded-full text-xs font-medium flex-shrink-0 ${
+                      getStatusBadge(caseItem.caseState).bg
+                    } ${getStatusBadge(caseItem.caseState).text}`}>
+                      {getStatusBadge(caseItem.caseState).label}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs text-text-muted mb-3">
@@ -339,10 +341,10 @@ export function MyCases() {
                     <div className="max-w-[180px] truncate">{caseItem.cancerType}</div>
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm">
-                    <span data-tour={(caseItem.summaryStatus ?? 'unverified') === 'unverified' ? 'case-pending' : undefined} className={`px-3 py-1 rounded-full text-xs font-medium ${
-                      getStatusBadge(caseItem.summaryStatus).bg
-                    } ${getStatusBadge(caseItem.summaryStatus).text}`}>
-                      {getStatusBadge(caseItem.summaryStatus).label}
+                    <span data-tour={caseItem.caseState === 'needs_verification' ? 'case-pending' : undefined} className={`px-3 py-1 rounded-full text-xs font-medium ${
+                      getStatusBadge(caseItem.caseState).bg
+                    } ${getStatusBadge(caseItem.caseState).text}`}>
+                      {getStatusBadge(caseItem.caseState).label}
                     </span>
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap text-sm text-text-muted">

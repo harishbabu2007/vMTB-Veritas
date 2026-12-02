@@ -36,7 +36,9 @@ repo is structured as a monorepo.
   routing/permissions, the case creation wizard, case viewing/collaboration,
   MTB pages, and meeting launch. Also where patient age/sex come from (the
   documents, not the user), the age/sex-gated verification flow,
-  first-verification tab locking, and the capped regenerate action. Also
+  first-verification tab locking, the capped regenerate action, and the case
+  lifecycle state machine (states, transition table, and the one computed
+  `case_state` every status badge reads). Also
   the first-time guided walkthrough (role-aware), its sample case and
   sample board, and its tips.
 

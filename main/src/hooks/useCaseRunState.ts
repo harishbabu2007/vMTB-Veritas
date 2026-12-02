@@ -31,7 +31,7 @@ export function useCaseRunState(caseId: string | undefined, onChange?: (state: C
       const next = await getCaseRunState(caseId);
       setState(next);
       setError(null);
-      const key = `${next.content_generation}:${next.summary_generation}:${next.summary_status}:${next.run?.status}:${next.run?.id}`;
+      const key = `${next.content_generation}:${next.summary_generation}:${next.case_state}:${next.run?.status}:${next.run?.id}`;
       if (key !== lastKeyRef.current) {
         lastKeyRef.current = key;
         onChangeRef.current?.(next);

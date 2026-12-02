@@ -23,7 +23,7 @@ import { showToast } from '../utils/toast';
 import { useIsMobile } from '../hooks/useMobile';
 import { useDismissed } from '../hooks/useDismissed';
 import { DismissButton } from '../components/DismissButton';
-import { getMtbCaseStatusMeta } from '../utils/summaryStatus';
+import { getMtbCaseStateMeta } from '../utils/summaryStatus';
 import { CaseUpdateStatus } from '../components/CaseUpdateStatus';
 import { useCaseRunState } from '../hooks/useCaseRunState';
 import { useRealtimeResync } from '../hooks/useRealtimeResync';
@@ -181,13 +181,13 @@ export function ViewCase() {
   // A brand-new case has summaryStatus undefined/'processing' with no summary
   // text yet at all — the null/undefined check alone catches that. An edit
   // that re-triggers summarization instead leaves the OLD summary text in
-  // place until the new one lands, so summary_status is the only signal
-  // that distinguishes "regenerating" from "done" in that case; without it
-  // this would silently show the stale summary as final while it's still
-  // being rebuilt.
+  // place until the new one lands, so the computed case_state is the only
+  // signal that distinguishes "regenerating" from "done" in that case;
+  // without it this would silently show the stale summary as final while it's
+  // still being rebuilt.
   const isProcessingSummary = memberSnapshot
     ? false
-    : caseData?.summaryStatus === 'processing' || caseData?.summary === null || caseData?.summary === undefined;
+    : caseData?.caseState === 'processing' || caseData?.summary === null || caseData?.summary === undefined;
   const shownAge = memberSnapshot ? memberSnapshot.patient_age : caseData?.age ?? null;
   const shownSex = memberSnapshot ? memberSnapshot.patient_sex : caseData?.sex ?? null;
   const shownCancerType = memberSnapshot ? memberSnapshot.cancer_type ?? caseData?.cancerType : caseData?.cancerType;
@@ -445,7 +445,7 @@ export function ViewCase() {
   // `cases` row can change while processing, so only that row is re-read.
   useEffect(() => {
     if (!id) return;
-    if (caseData?.summaryStatus !== 'processing') return;
+    if (caseData?.caseState !== 'processing') return;
 
     const interval = setInterval(async () => {
       try {
@@ -456,7 +456,7 @@ export function ViewCase() {
     }, 10000);
 
     return () => clearInterval(interval);
-  }, [id, caseData?.summaryStatus, refreshCase]);
+  }, [id, caseData?.caseState, refreshCase]);
 
   const handleCheckStatusNow = async () => {
     if (!id) return;
@@ -724,7 +724,7 @@ export function ViewCase() {
   useTourGroup(
     'case_review',
     !loading && Boolean(caseData) && isOwner && activeTab === 'summary' &&
-      !isProcessingSummary && caseData?.summaryStatus !== 'failed'
+      !isProcessingSummary && caseData?.caseState !== 'failed'
   );
   useTourGroup('opinions', !loading && activeTab === 'opinions' && canPostOpinions && !opinionsLoading);
   // The first time the owner opens each of these tabs.
@@ -736,7 +736,7 @@ export function ViewCase() {
   // Sharing follows the same rule as MTBDetail's Add Case list: verified, not archived.
   const shareBlockedReason = caseData?.archivedAt
     ? 'Restore the case to share it'
-    : caseData?.summaryStatus !== 'verified'
+    : caseData?.caseState !== 'verified'
     ? 'Verify the summary before sharing'
     : null;
   const canShareToMtbs = !shareBlockedReason;
@@ -999,13 +999,13 @@ export function ViewCase() {
                       <DismissButton onClick={dismissMemberNotice} label="Dismiss this notice" className="ml-auto" />
                     </div>
                   )}
-                  {!isOwner && fromMTB && !memberSnapshot && !memberNoticeDismissed && getMtbCaseStatusMeta(caseData.summaryStatus) && (
-                    <div className={`flex items-start gap-3 px-4 py-3 rounded-lg ${getMtbCaseStatusMeta(caseData.summaryStatus)!.className}`} role="status">
+                  {!isOwner && fromMTB && !memberSnapshot && !memberNoticeDismissed && getMtbCaseStateMeta(caseData.caseState) && (
+                    <div className={`flex items-start gap-3 px-4 py-3 rounded-lg ${getMtbCaseStateMeta(caseData.caseState)!.className}`} role="status">
                       <Info className="w-4 h-4 mt-0.5 flex-shrink-0" aria-hidden="true" />
                       <div className="text-sm">
-                        <p className="font-medium">{getMtbCaseStatusMeta(caseData.summaryStatus)!.label}</p>
+                        <p className="font-medium">{getMtbCaseStateMeta(caseData.caseState)!.label}</p>
                         <p className="mt-0.5 opacity-90">
-                          {getMtbCaseStatusMeta(caseData.summaryStatus)!.description} What you see below may still change.
+                          {getMtbCaseStateMeta(caseData.caseState)!.description} What you see below may still change.
                         </p>
                       </div>
                       <DismissButton onClick={dismissMemberNotice} label="Dismiss this notice" className="ml-auto" />
@@ -1097,7 +1097,7 @@ export function ViewCase() {
                             You
                           </span>
                         )}
-                        {caseData?.summaryStatus === 'verified' && (
+                        {caseData?.caseState === 'verified' && (
                           <span className="flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-full bg-success-bg text-success border border-success-border">
                             <CheckCircle className="w-3.5 h-3.5" />
                             Verified
@@ -1151,7 +1151,7 @@ export function ViewCase() {
                           </>
                         ) : (
                           <>
-                            {!isProcessingSummary && isOwner && caseData?.summaryStatus !== 'verified' && (
+                            {!isProcessingSummary && isOwner && caseData?.caseState !== 'verified' && (
                               <button
                                 onClick={startEditingCase}
                                 className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg text-text-muted bg-bg border border-border hover:bg-surface-muted transition-colors"
@@ -1213,7 +1213,7 @@ export function ViewCase() {
                 />
 
                 {/* Verified metadata - Show when verified */}
-                {caseData?.summaryStatus === 'verified' && !editingCase && (
+                {caseData?.caseState === 'verified' && !editingCase && (
                   <div className="mt-5 pt-4 border-t border-border">
                     <p className="text-xs text-text-subtle">
                       {/* Only the owner can verify, and no verifier is stored — this
@@ -1232,7 +1232,7 @@ export function ViewCase() {
           {/* Verifying lives at the end of the summary, after there's been a
               chance to actually read it — CaseUpdateStatus's banner above
               points down here rather than popping up a dialog unprompted. */}
-          {isOwner && !editingCase && !isProcessingSummary && caseData?.summaryStatus === 'unverified' && (
+          {isOwner && !editingCase && !isProcessingSummary && caseData?.caseState === 'needs_verification' && (
             <div className="flex items-start justify-between gap-4 flex-wrap rounded-xl border border-primary bg-status-processing-bg p-4">
               <div className="flex items-start gap-3">
                 <CheckCircle className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" aria-hidden="true" />

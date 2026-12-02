@@ -12,7 +12,7 @@ import { showToast } from '../utils/toast';
 import { useIsMobile } from '../hooks/useMobile';
 import { useTourGroup } from '../hooks/useTourGroup';
 import { useConfirmAction } from '../hooks/useDialogs';
-import { getMtbCaseStatusMeta } from '../utils/summaryStatus';
+import { getMtbCaseStateMeta } from '../utils/summaryStatus';
 import { useActiveMeeting } from '../hooks/useActiveMeeting';
 import { useRealtimeResync } from '../hooks/useRealtimeResync';
 import { useRealtimeAuthToken } from '../hooks/useRealtimeAuth';
@@ -52,7 +52,7 @@ export function MTBDetail() {
   // never opened by the tour.
   useTourGroup('mtb_board', Boolean(mtb));
   // Only allow adding verified, non-archived cases to MTBs
-  const availableCases = cases.filter((c) => !mtb?.cases.includes(c.id) && c.summaryStatus === 'verified' && !c.archivedAt);
+  const availableCases = cases.filter((c) => !mtb?.cases.includes(c.id) && c.caseState === 'verified' && !c.archivedAt);
   // Refetch the table only when this board's membership actually changes --
   // not whenever any MTB in context changes (rename, notification toggle).
   const mtbCaseKey = mtb ? [...mtb.cases].sort().join(',') : '';
@@ -113,6 +113,13 @@ export function MTBDetail() {
             createdDate: row.created_at.split('T')[0],
             ownerId: row.owner_id,
             summaryStatus: row.summary_status || 'processing',
+            // Same fallback as CasesContext's mapCaseRow: derive the state
+            // from summary_status if the row predates `case_state` (issue #68).
+            caseState: row.case_state
+              || (row.summary_status === 'verified' ? 'verified'
+                : row.summary_status === 'failed' ? 'failed'
+                : row.summary_status === 'processing' ? 'processing'
+                : 'needs_verification'),
           })));
           // Fetch stats: reviewed by user + opinions count
           if (isFirstLoad) setStatsLoading(true);
@@ -171,7 +178,7 @@ export function MTBDetail() {
   // while any listed case isn't verified, and whenever the window regains
   // focus, so members see "Case updated — awaiting verification" rather than
   // a stale state from when the page was opened.
-  const hasUnverifiedCase = mtbCases.some((c) => c.summaryStatus !== 'verified');
+  const hasUnverifiedCase = mtbCases.some((c) => c.caseState !== 'verified');
   useEffect(() => {
     const onFocus = () => setRefreshTick((t) => t + 1);
     window.addEventListener('focus', onFocus);
@@ -531,12 +538,12 @@ export function MTBDetail() {
                 </div>
                 <div className="flex justify-between items-center pt-2 border-t border-border">
                   <span className="text-xs text-text-muted">{caseItem.createdDate}</span>
-                  {getMtbCaseStatusMeta(caseItem.summaryStatus) ? (
+                  {getMtbCaseStateMeta(caseItem.caseState) ? (
                     <span
-                      className={`px-2 py-0.5 rounded-full text-xs font-medium ${getMtbCaseStatusMeta(caseItem.summaryStatus)!.className}`}
-                      title={getMtbCaseStatusMeta(caseItem.summaryStatus)!.description}
+                      className={`px-2 py-0.5 rounded-full text-xs font-medium ${getMtbCaseStateMeta(caseItem.caseState)!.className}`}
+                      title={getMtbCaseStateMeta(caseItem.caseState)!.description}
                     >
-                      {getMtbCaseStatusMeta(caseItem.summaryStatus)!.label}
+                      {getMtbCaseStateMeta(caseItem.caseState)!.label}
                     </span>
                   ) : reviewedSet.has(caseItem.id) ? (
                     <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-status-verified-bg text-status-verified-text">
@@ -600,12 +607,12 @@ export function MTBDetail() {
                       {caseItem.cancerType}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm">
-                      {getMtbCaseStatusMeta(caseItem.summaryStatus) ? (
+                      {getMtbCaseStateMeta(caseItem.caseState) ? (
                         <span
-                          className={`px-3 py-1 rounded-full text-xs font-medium ${getMtbCaseStatusMeta(caseItem.summaryStatus)!.className}`}
-                          title={getMtbCaseStatusMeta(caseItem.summaryStatus)!.description}
+                          className={`px-3 py-1 rounded-full text-xs font-medium ${getMtbCaseStateMeta(caseItem.caseState)!.className}`}
+                          title={getMtbCaseStateMeta(caseItem.caseState)!.description}
                         >
-                          {getMtbCaseStatusMeta(caseItem.summaryStatus)!.label}
+                          {getMtbCaseStateMeta(caseItem.caseState)!.label}
                         </span>
                       ) : reviewedSet.has(caseItem.id) ? (
                         <span className="px-3 py-1 rounded-full text-xs font-medium bg-status-verified-bg text-status-verified-text">
