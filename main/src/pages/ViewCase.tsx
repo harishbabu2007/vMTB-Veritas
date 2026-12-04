@@ -184,10 +184,14 @@ export function ViewCase() {
   // place until the new one lands, so the computed case_state is the only
   // signal that distinguishes "regenerating" from "done" in that case;
   // without it this would silently show the stale summary as final while it's
-  // still being rebuilt.
+  // still being rebuilt. A failed run can leave no summary at all, and the
+  // same null check read that as "still generating" — so a failed case showed
+  // the red failure banner and the "being generated" box together. `failed` is
+  // neither state, so it is excluded outright.
   const isProcessingSummary = memberSnapshot
     ? false
-    : caseData?.caseState === 'processing' || caseData?.summary === null || caseData?.summary === undefined;
+    : caseData?.caseState !== 'failed' &&
+      (caseData?.caseState === 'processing' || caseData?.summary === null || caseData?.summary === undefined);
   const shownAge = memberSnapshot ? memberSnapshot.patient_age : caseData?.age ?? null;
   const shownSex = memberSnapshot ? memberSnapshot.patient_sex : caseData?.sex ?? null;
   const shownCancerType = memberSnapshot ? memberSnapshot.cancer_type ?? caseData?.cancerType : caseData?.cancerType;

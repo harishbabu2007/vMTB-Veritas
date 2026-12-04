@@ -32,7 +32,11 @@ export interface OtpCodeInputProps {
 }
 
 const SIZE_CLASSES: Record<OtpSize, string> = {
-  sm: 'w-9 h-10 text-sm font-semibold',
+  // `min-w-0` so the boxes can shrink: the profile dialog puts this row in a
+  // half-width grid column, and six `w-9` boxes plus gaps are wider than that
+  // at the `sm` breakpoint — without it they overflowed into the next column.
+  // They only shrink when the row is too wide; otherwise they stay `w-9`.
+  sm: 'w-9 min-w-0 h-10 text-sm font-semibold',
   md: 'w-11 h-12 text-xl font-bold transition',
   lg: 'w-12 h-12 text-lg font-semibold',
 };
