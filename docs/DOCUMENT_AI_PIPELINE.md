@@ -201,19 +201,26 @@ documents (`report_status='verified'`) well before its AI summary is ready
 - **Summary text** — read straight from Supabase (`cases.summary` /
   `ai_generated_summary`) via `CasesContext`, rendered in `ViewCase.tsx`.
 - **Document files** (to view/download) — the frontend calls the
-  `VMTB-GET-REPORTS` Lambda (`GET /get-reports?request_id=...`), which lists
-  only the **direct children** of `uploads/{request_id}/data/` (`Delimiter='/'`
-  — per-page working folders like `data/{doc}/page_0.png` are never listed),
-  skips anything renamed with the `DELETE_NNCMFAGSSS_22246_` prefix, and
-  returns short-lived (15 min, `expires_in`) presigned GET URLs. Optional
-  params: `filename` re-signs one document right before it is opened (so a
-  stale list never hands the viewer an expired URL); `version_keys`
-  (comma-separated) signs specific archived versions for the MTB-member
-  snapshot view, and only keys under this request's `data/` or `versions/`
-  with no `..` — never `originals/` or `results/`.
-- The Reports list is additionally filtered by Postgres: a document whose
-  `case_documents` row is deleted (and has no live row under the same name)
-  is hidden even if its file is still in S3.
+  `VMTB-GET-REPORTS` Lambda (`GET /get-reports?request_id=...`), which now
+  derives the list from **Postgres** (issue #72): the case's live
+  `case_documents` rows (`deleted_at IS NULL`), mapping each row to its
+  filename (`ANO_NNCMFAGSSS_22246_{document_name}.pdf`, or the raw
+  `file_name` for `.txt` documents and legacy rows without a
+  `document_name`). One S3 listing of the **direct children** of
+  `uploads/{request_id}/data/` (`Delimiter='/'` — per-page working folders
+  like `data/{doc}/page_0.png` are never listed) only confirms each row's
+  file actually exists in storage before presigning; the database, never
+  key-name parsing, decides which documents exist. Returns short-lived
+  (15 min, `expires_in`) presigned GET URLs. Optional params: `filename`
+  re-signs one document right before it is opened (so a stale list never
+  hands the viewer an expired URL, and a removed document 404s);
+  `version_keys` (comma-separated) signs specific archived versions for the
+  MTB-member snapshot view, and only keys under this request's `data/` or
+  `versions/` with no `..` — never `originals/` or `results/`. Requires
+  `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` env vars (read-only use).
+- Because the list is database-driven, the frontend no longer reconciles
+  it against `case_documents` — `Reports.tsx` renders what the Lambda
+  returns.
 - **Deletes** are no longer a direct S3 call from the Reports page: they are
   part of a committed edit (see "Edits and pipeline runs" below), and the
   materializer Lambda soft-deletes the file (same `DELETE_NNCMFAGSSS_22246_`
@@ -232,6 +239,17 @@ prefixes:
 | `prompts/` | `ocr_prompt.txt`, `summary_prompt.txt`, `visual_pii_prompt.txt` (Phase 3), `transcription_prompt.txt` (legacy voice-dictation chunk-merging prompt — **not** related to `stt-service`'s meeting transcription) — all mirrored in this repo's local `prompts/` dir and loaded at Lambda cold-start |
 | `recordings/` | Legacy voice-dictation audio recordings, per-recording-id folders |
 | `codes/` | One leftover file, `codes/lambda.zip` — an old deployment artifact, unclear which Lambda it belongs to; not touched |
+
+**The key layout has one source of truth: `s3_keys.py`**
+(`main/Cloud Functions/AWS/_shared/s3_keys.py`, copied verbatim into each
+Lambda folder that needs it, same convention as `redaction_core.py`). The
+`ANO_NNCMFAGSSS_22246_` / `DELETE_NNCMFAGSSS_22246_` prefixes, the
+`uploads/{request_id}/{data|originals|versions}/` builders, and the
+build/parse round-trip (`anonymized_key` ↔ `parse_key`) all live there —
+Lambda code builds keys with those helpers instead of re-deriving prefix
+strings, and state is stored in Postgres (`case_documents`,
+`case_document_redactions`, plus `case_documents.anonymized_generation`,
+issue #72) rather than re-inferred by parsing S3 names.
 
 ## Bedrock models in use
 

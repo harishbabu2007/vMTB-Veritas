@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from supabase import create_client, Client
 
 import redaction_core
+import s3_keys
+from s3_keys import ANONYMIZED_PREFIX, extract_page_number
 
 # =========================
 # CONFIG
@@ -16,7 +18,6 @@ import redaction_core
 AWS_REGION = "ap-south-1"
 MODEL_ID = "qwen.qwen3-235b-a22b-2507-v1:0"
 S3_BUCKET = "vmtb-bedrock-qwen-bucket-v2"
-ANONYMIZED_PREFIX = "ANO_NNCMFAGSSS_22246_"
 
 # Phase 3: visual/non-text PII detection (logos, signatures, stamps, QR/barcodes,
 # photographs, handwritten identifiers, patient labels). See
@@ -173,7 +174,7 @@ def delete_s3_folder(request_id, folder_name):
     """
     Delete an entire folder (all contents) from S3
     """
-    folder_prefix = f"uploads/{request_id}/data/{folder_name}/"
+    folder_prefix = s3_keys.pages_prefix(request_id, folder_name)
     log(f"  Deleting folder from S3: {folder_prefix}")
     
     try:
@@ -245,8 +246,8 @@ def copy_pages_to_originals(request_id, item_name, page_filenames):
     degrades for one page.
     """
     for page_filename in page_filenames:
-        src_key = f"uploads/{request_id}/data/{item_name}/{page_filename}"
-        dst_key = f"uploads/{request_id}/originals/{item_name}/{page_filename}"
+        src_key = s3_keys.pages_prefix(request_id, item_name) + page_filename
+        dst_key = s3_keys.originals_item_prefix(request_id, item_name) + page_filename
         try:
             s3.copy_object(
                 Bucket=S3_BUCKET,
@@ -266,7 +267,7 @@ def list_folders_in_data(request_id):
     List all folders (and files) in the data directory
     Returns: list of folder/file names
     """
-    prefix = f"uploads/{request_id}/data/"
+    prefix = s3_keys.data_prefix(request_id)
     log(f"Listing contents in: s3://{S3_BUCKET}/{prefix}")
     
     try:
@@ -635,7 +636,7 @@ def process_single_page_with_anonymization(request_id, doc_name, page_name, enti
 
     # Add .png extension to page_name for S3 path
     page_file_name = f"{page_name}.png"
-    page_key = f"uploads/{request_id}/data/{doc_name}/{page_file_name}"
+    page_key = s3_keys.pages_prefix(request_id, doc_name) + page_file_name
 
     # Load image from S3
     try:
@@ -790,7 +791,7 @@ def process_single_page_without_anonymization(request_id, doc_name, page_file_na
     """
     log(f"  [{page_index}/{total_pages}] Loading page: {page_file_name} (already anonymized, skipping LLM)")
     
-    page_key = f"uploads/{request_id}/data/{doc_name}/{page_file_name}"
+    page_key = s3_keys.pages_prefix(request_id, doc_name) + page_file_name
     
     # Load image from S3
     try:
@@ -813,7 +814,7 @@ def list_png_files_in_folder(request_id, folder_name):
     List all PNG files in a specific folder
     Returns: sorted list of PNG filenames
     """
-    folder_prefix = f"uploads/{request_id}/data/{folder_name}/"
+    folder_prefix = s3_keys.pages_prefix(request_id, folder_name)
     
     try:
         response = s3.list_objects_v2(
@@ -866,19 +867,6 @@ def compute_partial_bbox(full_text, substring, bbox):
         int(x1 + end * char_width),
         y2
     ]
-
-# =========================
-# PAGE SORTING
-# =========================
-def extract_page_number(page_name):
-    """
-    Extract page number from 'page_0.png', 'page_1.png', etc.
-    Returns integer for sorting
-    """
-    match = re.search(r'page_(\d+)', page_name)
-    if match:
-        return int(match.group(1))
-    return 0
 
 # =========================
 # MAIN HANDLER
@@ -976,7 +964,7 @@ def lambda_handler(event, context):
             
             log(f"  ✓ '{item_name}' is a folder, proceeding with processing")
 
-            document_key = item_name[len(ANONYMIZED_PREFIX):] if item_name.startswith(ANONYMIZED_PREFIX) else item_name
+            document_key = s3_keys.strip_anonymized(item_name)
             if document_key in removed_documents:
                 log(f"  ⚠ SKIPPING: '{document_key}' was removed from the case — discarding its pages")
                 delete_s3_folder(request_id, item_name)
@@ -1157,11 +1145,10 @@ def lambda_handler(event, context):
                         s3, S3_BUCKET, supabase, case_id, request_id, document_key,
                         render=lambda: io.BytesIO(pdf_bytes),
                         generation=generation,
-                        anonymized_prefix=ANONYMIZED_PREFIX,
                         log=log,
                     )
                 else:
-                    pdf_key = f"uploads/{request_id}/data/{ANONYMIZED_PREFIX}{document_key}.pdf"
+                    pdf_key = s3_keys.anonymized_key(request_id, document_key)
                     s3.put_object(Bucket=S3_BUCKET, Key=pdf_key, Body=pdf_bytes, ContentType="application/pdf")
                 log(f"  ✓ PDF published")
             except Exception as e:
@@ -1196,11 +1183,13 @@ def lambda_handler(event, context):
             # with the missing names (shown to the owner with a Retry)
             # instead of being reported complete.
             published = [
-                obj["Key"].split("/")[-1][len(ANONYMIZED_PREFIX):-4]
+                name
                 for page in s3.get_paginator("list_objects_v2").paginate(
-                    Bucket=S3_BUCKET, Prefix=f"uploads/{request_id}/data/{ANONYMIZED_PREFIX}", Delimiter="/")
+                    Bucket=S3_BUCKET, Prefix=s3_keys.data_prefix(request_id) + s3_keys.ANONYMIZED_PREFIX,
+                    Delimiter="/")
                 for obj in page.get("Contents", [])
-                if obj["Key"].lower().endswith(".pdf")
+                for kind, name in [s3_keys.parse_key(obj["Key"])]
+                if kind == s3_keys.KIND_ANONYMIZED
             ]
             outcome = supabase.rpc("pipeline_finish_anonymize", {
                 "p_request_id": request_id, "p_started_at": started_at, "p_published": published,

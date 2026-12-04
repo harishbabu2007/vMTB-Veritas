@@ -12,21 +12,21 @@ shared context across sibling Lambda folders, so introducing one here
 risked silently breaking deployability. If a real shared-layer/build-context
 mechanism gets added later, this duplication can be collapsed. Until then:
 **any change here must be copied into every one of those folders.**
+
+This module imports s3_keys.py (the single source of truth for the S3 key
+layout and magic prefixes), so every folder holding a copy of this file
+must also hold a copy of s3_keys.py.
 """
 import io
-import re
 import uuid
 
 from PIL import Image, ImageDraw, ImageFilter
 
+import s3_keys
+from s3_keys import DELETE_PREFIX, extract_page_number
+
 VALID_STYLES = ("blur", "whiteout", "blackout")
 DEFAULT_BLUR_RADIUS = 25
-
-
-def extract_page_number(name):
-    """Extract the integer page number from 'page_3.png' etc. Defaults to 0."""
-    match = re.search(r"page_(\d+)", name)
-    return int(match.group(1)) if match else 0
 
 
 def clamp01(value):
@@ -130,24 +130,20 @@ def merge_pages_to_pdf(page_images):
     return pdf_buf
 
 
-def item_name_from_document_name(document_name, anonymized_prefix):
+def item_name_from_document_name(document_name):
     """
     Strip the ANONYMIZED_PREFIX and .pdf extension from a filename as
     returned by VMTB-GET-REPORTS (e.g. 'ANO_NNCMFAGSSS_22246_SomeDoc.pdf')
     to recover the bare item_name used as the DB `document_name` value and
     for locating S3 objects under the originals/ and versions/ prefixes.
+    Parsing lives in s3_keys (issue #72).
     """
-    name = document_name
-    if name.startswith(anonymized_prefix):
-        name = name[len(anonymized_prefix):]
-    if name.lower().endswith(".pdf"):
-        name = name[:-4]
-    return name
+    return s3_keys.item_name(document_name)
 
 
 def list_original_pages(s3_client, bucket, request_id, item_name):
     """List retained unredacted page PNGs for a document, in page order."""
-    prefix = f"uploads/{request_id}/originals/{item_name}/"
+    prefix = s3_keys.originals_item_prefix(request_id, item_name)
     resp = s3_client.list_objects_v2(Bucket=bucket, Prefix=prefix)
     names = [
         obj["Key"].split("/")[-1]
@@ -187,7 +183,7 @@ def regenerate_document_pdf(s3_client, bucket, supabase_client, case_id, request
     images = []
     for page_file in page_files:
         page_num = extract_page_number(page_file)
-        key = f"uploads/{request_id}/originals/{item_name}/{page_file}"
+        key = s3_keys.originals_item_prefix(request_id, item_name) + page_file
         obj = s3_client.get_object(Bucket=bucket, Key=key)
         image = Image.open(io.BytesIO(obj["Body"].read())).convert("RGB")
         apply_active_redactions(image, by_page.get(page_num, []))
@@ -288,9 +284,6 @@ def pipeline_fail(supabase_client, run_id, error_code, message, log=print):
         return False
 
 
-DELETE_PREFIX = "DELETE_NNCMFAGSSS_22246_"
-
-
 def _is_missing(err):
     return getattr(err, "response", {}).get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound")
 
@@ -310,8 +303,8 @@ def soft_delete_data_file(s3_client, bucket, request_id, filename):
     new key, or None if the file isn't there (already renamed, never
     converted, or never uploaded).
     """
-    old_key = f"uploads/{request_id}/data/{filename}"
-    new_key = f"uploads/{request_id}/data/{DELETE_PREFIX}{filename}"
+    old_key = s3_keys.original_key(request_id, filename)
+    new_key = s3_keys.deleted_key(request_id, filename)
     try:
         s3_client.head_object(Bucket=bucket, Key=old_key)
     except Exception as e:
@@ -371,14 +364,18 @@ def deactivate_all_redactions(supabase_client, case_id, request_id, document_nam
     Deactivate every currently-active redaction for a document without
     touching their audit fields (no removed_by — this isn't a user removing
     one region, it's the automated pipeline re-processing the document from
-    scratch). Called before a fresh (re-)run of VMTB-OCR2ANO-V2's automated
-    detection for a document that already has redaction history: the old
-    rows describe regions against page content that a full reprocess just
-    regenerated from scratch, so they no longer describe anything real.
+    scratch). removed_at IS stamped: the table's CHECK constraint (issue #72)
+    requires is_active = (removed_at IS NULL), so an inactive row without a
+    removal timestamp is not representable. Called before a fresh (re-)run of
+    VMTB-OCR2ANO-V2's automated detection for a document that already has
+    redaction history: the old rows describe regions against page content
+    that a full reprocess just regenerated from scratch, so they no longer
+    describe anything real.
     """
     try:
         supabase_client.table("case_document_redactions").update({
             "is_active": False,
+            "removed_at": datetime_now_iso(),
         }).eq("case_id", case_id).eq("request_id", request_id) \
           .eq("document_name", document_name).eq("is_active", True).execute()
     except Exception as e:
@@ -435,7 +432,7 @@ def _preserve_replaced_versions(s3_client, bucket, supabase_client, case_id, doc
         .execute()
     ).data or []
     for row in rows:
-        archive_key = f"uploads/{request_id}/versions/{document_name}/v{row['version']}-{uuid.uuid4().hex[:12]}.pdf"
+        archive_key = f"{s3_keys.versions_prefix(request_id)}{document_name}/v{row['version']}-{uuid.uuid4().hex[:12]}.pdf"
         try:
             s3_client.copy_object(
                 Bucket=bucket,
@@ -460,12 +457,13 @@ def _preserve_replaced_versions(s3_client, bucket, supabase_client, case_id, doc
 
 
 def write_document_version(s3_client, bucket, supabase_client, case_id, request_id, document_name,
-                           render, generation, anonymized_prefix, is_current=None,
+                           render, generation, is_current=None,
                            created_by=None, redaction_id=None, log=print, max_attempts=3):
     """
     Publish a freshly rendered anonymized PDF as the document's current file
-    (uploads/{request_id}/data/<prefix><name>.pdf) plus an immutable copy for
-    its version row — without an older render ever overwriting a newer one.
+    (uploads/{request_id}/data/ANO_<name>.pdf — s3_keys.anonymized_key) plus
+    an immutable copy for its version row — without an older render ever
+    overwriting a newer one.
 
     render()     -> BytesIO. Called again on every attempt, so a retry redraws
                     from the database's current redactions.
@@ -478,7 +476,7 @@ def write_document_version(s3_client, bucket, supabase_client, case_id, request_
     Because rendering always reads the latest committed redactions, whichever
     write lands last was rendered from state at least as new as any earlier one.
     """
-    canonical_key = f"uploads/{request_id}/data/{anonymized_prefix}{document_name}.pdf"
+    canonical_key = s3_keys.anonymized_key(request_id, document_name)
     for attempt in range(1, max_attempts + 1):
         try:
             etag = s3_client.head_object(Bucket=bucket, Key=canonical_key)["ETag"]
@@ -496,7 +494,7 @@ def write_document_version(s3_client, bucket, supabase_client, case_id, request_
             log(f"  '{document_name}' changed while rendering (attempt {attempt}) — retrying")
             continue
 
-        version_key = f"uploads/{request_id}/versions/{document_name}/g{generation}-{uuid.uuid4().hex[:12]}.pdf"
+        version_key = f"{s3_keys.versions_prefix(request_id)}{document_name}/g{generation}-{uuid.uuid4().hex[:12]}.pdf"
         s3_client.put_object(Bucket=bucket, Key=version_key, Body=body, ContentType="application/pdf")
         condition = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
         try:

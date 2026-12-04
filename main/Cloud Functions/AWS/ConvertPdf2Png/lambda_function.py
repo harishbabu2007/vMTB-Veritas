@@ -9,6 +9,8 @@ import fitz  # PyMuPDF
 import requests
 from typing import List, Dict
 
+import s3_keys
+
 
 # Initialize AWS clients
 s3_client = boto3.client('s3')
@@ -49,23 +51,23 @@ def lambda_handler(event, context):
         if not case_id:
             print("case_id missing")
 
-        prefix = f"uploads/{request_id}/data/"
+        prefix = s3_keys.data_prefix(request_id)
         print(f"Listing files from S3 path: {prefix}")
 
-        s3_keys = list_s3_files(prefix)
+        file_keys = list_s3_files(prefix)
         if run_id and upload_files is not None:
             wanted = {f"{prefix}{name}" for name in upload_files}
-            s3_keys = [k for k in s3_keys if k in wanted]
-            print(f"Run {run_id}: converting {len(s3_keys)} uploaded file(s)")
+            file_keys = [k for k in file_keys if k in wanted]
+            print(f"Run {run_id}: converting {len(file_keys)} uploaded file(s)")
 
-        if not s3_keys:
+        if not file_keys:
             print("No files found in data folder")
 
 
         converted_structure = []
         failed_files = []
 
-        for s3_key in s3_keys:
+        for s3_key in file_keys:
             try:
                 # .txt documents stay as they are; VMTB-EXTRACT-SUMMARIZE-V2
                 # reads them itself. (This used to call .setdefault on
@@ -104,10 +106,6 @@ def lambda_handler(event, context):
     return response
 
 
-DELETE_PREFIX = "DELETE_NNCMFAGSSS_22246_"
-ANONYMIZED_PREFIX = "ANO_NNCMFAGSSS_22246_"
-
-
 def list_s3_files(prefix: str) -> List[str]:
     """
     List the files under uploads/{request_id}/data/ that still need
@@ -134,11 +132,11 @@ def list_s3_files(prefix: str) -> List[str]:
             if not filename or '/' in filename:
                 continue
 
-            if filename.startswith(DELETE_PREFIX):
+            if filename.startswith(s3_keys.DELETE_PREFIX):
                 print(f"Skipping deleted file: {key}")
                 continue
 
-            if filename.startswith(ANONYMIZED_PREFIX):
+            if filename.startswith(s3_keys.ANONYMIZED_PREFIX):
                 print(f"Skipping already-anonymized document: {key}")
                 continue
 

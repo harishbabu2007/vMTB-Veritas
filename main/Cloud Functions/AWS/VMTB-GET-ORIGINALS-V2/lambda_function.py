@@ -1,15 +1,15 @@
 import json
 import os
-import re
 from typing import Any, Optional
 
 import boto3
+
+import s3_keys
 
 s3 = boto3.client("s3")
 
 BUCKET_NAME = "vmtb-bedrock-qwen-bucket-v2"
 URL_EXPIRATION = 900  # 15 minutes — same convention as VMTB-GET-REPORTS
-ANONYMIZED_PREFIX = "ANO_NNCMFAGSSS_22246_"
 
 # Only ever serves uploads/{request_id}/originals/ — the retained unredacted
 # page images the manual redaction editor renders against. This prefix is
@@ -19,21 +19,6 @@ ANONYMIZED_PREFIX = "ANO_NNCMFAGSSS_22246_"
 # pages contain real, unredacted PII. Callers should only invoke this when
 # a user has explicitly opened the redaction editor for one specific
 # document, never for the general report-viewing path.
-
-
-def item_name_from_document_name(document_name: str) -> str:
-    name = document_name
-    if name.startswith(ANONYMIZED_PREFIX):
-        name = name[len(ANONYMIZED_PREFIX):]
-    if name.lower().endswith(".pdf"):
-        name = name[:-4]
-    return name
-
-
-def extract_page_number(name: str) -> int:
-    match = re.search(r"page_(\d+)", name)
-    return int(match.group(1)) if match else 0
-
 
 
 def lambda_handler(event, context):
@@ -52,8 +37,8 @@ def lambda_handler(event, context):
         if not request_id or not document_name:
             return response(400, {"error": "request_id and document_name are required"})
 
-        item_name = item_name_from_document_name(document_name)
-        prefix = f"uploads/{request_id}/originals/{item_name}/"
+        item_name = s3_keys.item_name(document_name)
+        prefix = s3_keys.originals_item_prefix(request_id, item_name)
 
         listing = s3.list_objects_v2(Bucket=BUCKET_NAME, Prefix=prefix)
 
@@ -68,7 +53,7 @@ def lambda_handler(event, context):
                 Params={"Bucket": BUCKET_NAME, "Key": key},
                 ExpiresIn=URL_EXPIRATION,
             )
-            pages.append({"page_number": extract_page_number(filename), "url": url})
+            pages.append({"page_number": s3_keys.extract_page_number(filename), "url": url})
 
         pages.sort(key=lambda p: p["page_number"])
 

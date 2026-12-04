@@ -22,6 +22,7 @@ RUN yum install -y \
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
+COPY s3_keys.py .
 COPY redaction_core.py .
 COPY lambda_function.py .
 

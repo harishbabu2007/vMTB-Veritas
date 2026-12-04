@@ -12,10 +12,11 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 
 import redaction_core as rc  # noqa: E402
+import s3_keys  # noqa: E402
 
 BUCKET = "bucket"
 REQ = "req"
-CANONICAL = f"uploads/{REQ}/data/ANO_x.pdf"
+CANONICAL = s3_keys.anonymized_key(REQ, "x")
 
 
 class S3Error(Exception):
@@ -126,7 +127,7 @@ class FakeSupabase:
 
 def write(s3, sb, render, generation=2, is_current=None):
     return rc.write_document_version(
-        s3, BUCKET, sb, "case", REQ, "x", render, generation, "ANO_", is_current=is_current, log=lambda *_: None
+        s3, BUCKET, sb, "case", REQ, "x", render, generation, is_current=is_current, log=lambda *_: None
     )
 
 

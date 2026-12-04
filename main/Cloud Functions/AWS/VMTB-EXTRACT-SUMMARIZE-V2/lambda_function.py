@@ -34,6 +34,7 @@ from supabase import create_client, Client
 from document_listing import plan_documents
 import redaction_core
 from redaction_core import RunSuperseded
+import s3_keys
 
 # ============================================================================
 # Configuration
@@ -330,8 +331,8 @@ def list_documents_from_s3(request_id: str, removed=()) -> Dict[str, List[str]]:
     """
     return plan_documents(
         request_id,
-        list_keys(f"uploads/{request_id}/data/"),
-        list_keys(f"uploads/{request_id}/originals/"),
+        list_keys(s3_keys.data_prefix(request_id)),
+        list_keys(s3_keys.originals_prefix(request_id)),
         removed=removed,
     )
 
@@ -352,7 +353,7 @@ def read_text_documents(case_id: str, request_id: str) -> str:
     ).data or []
     parts = []
     for row in rows:
-        key = f"uploads/{request_id}/data/{row['file_name']}"
+        key = s3_keys.original_key(request_id, row['file_name'])
         try:
             text = s3.get_object(Bucket=BUCKET, Key=key)["Body"].read().decode("utf-8", errors="ignore").strip()
         except Exception as e:

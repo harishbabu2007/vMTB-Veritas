@@ -1,11 +1,11 @@
 import json
 import boto3
 
+import s3_keys
+
 s3 = boto3.client("s3")
 
 BUCKET_NAME = "vmtb-bedrock-qwen-bucket-v2"
-BASE_PREFIX = "uploads"
-DELETE_PREFIX = "DELETE_NNCMFAGSSS_22246_"
 
 def lambda_handler(event, context):
     try:
@@ -20,8 +20,8 @@ def lambda_handler(event, context):
         renamed = []
 
         for filename in files:
-            old_key = f"{BASE_PREFIX}/{request_id}/data/{filename}"
-            new_key = f"{BASE_PREFIX}/{request_id}/data/{DELETE_PREFIX}{filename}"
+            old_key = s3_keys.original_key(request_id, filename)
+            new_key = s3_keys.deleted_key(request_id, filename)
 
             # Copy object
             s3.copy_object(
@@ -38,7 +38,7 @@ def lambda_handler(event, context):
 
             renamed.append({
                 "from": filename,
-                "to": f"{DELETE_PREFIX}{filename}"
+                "to": f"{s3_keys.DELETE_PREFIX}{filename}"
             })
 
         return response(200, {
