@@ -1155,7 +1155,13 @@ export function ViewCase() {
                           </>
                         ) : (
                           <>
-                            {!isProcessingSummary && isOwner && caseData?.caseState !== 'verified' && (
+                            {/* There has to be a summary to edit: a failed case
+                                with none would open the editor on the "No
+                                summary yet..." placeholder, and Save would
+                                store that as the summary (Save & Verify would
+                                even verify it). Retry in the banner is the way
+                                out of that state. */}
+                            {!isProcessingSummary && caseData?.summary && isOwner && caseData?.caseState !== 'verified' && (
                               <button
                                 onClick={startEditingCase}
                                 className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg text-text-muted bg-bg border border-border hover:bg-surface-muted transition-colors"
