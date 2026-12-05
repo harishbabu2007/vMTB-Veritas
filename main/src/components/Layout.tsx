@@ -623,17 +623,15 @@ export function Layout({ children, wide = false }: LayoutProps) {
                   <p className="text-xs mb-2 text-text-muted">
                     Enter the 6-digit code sent to <span className="font-semibold text-text">{profileWhatsapp.trim()}</span>
                   </p>
-                  <div className="flex gap-1.5">
-                    <OtpCodeInput
-                      ref={whatsappOtpInputRef}
-                      value={whatsappOtpFlow.otp}
-                      onChange={whatsappOtpFlow.setOtp}
-                      disabled={whatsappOtpFlow.isVerifying}
-                      autoFocus
-                      size="sm"
-                      idPrefix="profile-otp"
-                    />
-                  </div>
+                  <OtpCodeInput
+                    ref={whatsappOtpInputRef}
+                    value={whatsappOtpFlow.otp}
+                    onChange={whatsappOtpFlow.setOtp}
+                    disabled={whatsappOtpFlow.isVerifying}
+                    autoFocus
+                    size="sm"
+                    idPrefix="profile-otp"
+                  />
                   <div className="flex items-center gap-3 mt-1.5">
                     <button
                       type="button"

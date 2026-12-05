@@ -184,10 +184,14 @@ export function ViewCase() {
   // place until the new one lands, so the computed case_state is the only
   // signal that distinguishes "regenerating" from "done" in that case;
   // without it this would silently show the stale summary as final while it's
-  // still being rebuilt.
+  // still being rebuilt. A failed run can leave no summary at all, and the
+  // same null check read that as "still generating" — so a failed case showed
+  // the red failure banner and the "being generated" box together. `failed` is
+  // neither state, so it is excluded outright.
   const isProcessingSummary = memberSnapshot
     ? false
-    : caseData?.caseState === 'processing' || caseData?.summary === null || caseData?.summary === undefined;
+    : caseData?.caseState !== 'failed' &&
+      (caseData?.caseState === 'processing' || caseData?.summary === null || caseData?.summary === undefined);
   const shownAge = memberSnapshot ? memberSnapshot.patient_age : caseData?.age ?? null;
   const shownSex = memberSnapshot ? memberSnapshot.patient_sex : caseData?.sex ?? null;
   const shownCancerType = memberSnapshot ? memberSnapshot.cancer_type ?? caseData?.cancerType : caseData?.cancerType;
@@ -1151,7 +1155,13 @@ export function ViewCase() {
                           </>
                         ) : (
                           <>
-                            {!isProcessingSummary && isOwner && caseData?.caseState !== 'verified' && (
+                            {/* There has to be a summary to edit: a failed case
+                                with none would open the editor on the "No
+                                summary yet..." placeholder, and Save would
+                                store that as the summary (Save & Verify would
+                                even verify it). Retry in the banner is the way
+                                out of that state. */}
+                            {!isProcessingSummary && caseData?.summary && isOwner && caseData?.caseState !== 'verified' && (
                               <button
                                 onClick={startEditingCase}
                                 className="flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-lg text-text-muted bg-bg border border-border hover:bg-surface-muted transition-colors"
