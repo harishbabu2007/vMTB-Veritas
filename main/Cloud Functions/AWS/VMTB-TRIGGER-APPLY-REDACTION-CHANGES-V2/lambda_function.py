@@ -20,7 +20,7 @@ import boto3
 
 lambda_client = boto3.client("lambda")
 
-TARGET_FUNCTION_NAME = os.environ.get("TARGET_FUNCTION_NAME", "VMTB-APPLY-REDACTION-CHANGES-V2")
+TARGET_FUNCTION_NAME = os.environ["TARGET_FUNCTION_NAME"]
 
 HEADERS = {"Content-Type": "application/json"}
 

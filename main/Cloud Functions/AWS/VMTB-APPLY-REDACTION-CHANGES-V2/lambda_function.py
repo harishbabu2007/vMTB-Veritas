@@ -40,17 +40,14 @@ import redaction_core
 from redaction_core import RunSuperseded
 import s3_keys
 
-S3_BUCKET = "vmtb-bedrock-qwen-bucket-v2"
+S3_BUCKET = os.environ["BUCKET_NAME"]
 
 # /extract (VMTB-EXTRACT-SUMMARIZE-V2) and /trigger-converter-files-to-png
 # (200-OK-V2 -> VMTB-CONVERT-DOC2PNG-V2). Both run far longer than the 5s we
 # wait here; like every other hop in this pipeline, the request is sent and
 # the response deliberately not awaited.
-EXTRACT_API_URL = os.environ.get("EXTRACT_API_URL")
-CONVERTER_TRIGGER_URL = os.environ.get(
-    "CONVERTER_TRIGGER_URL",
-    "https://gzgrswe52e.execute-api.ap-south-1.amazonaws.com/dev/trigger-converter-files-to-png",
-)
+EXTRACT_API_URL = os.environ["EXTRACT_API_URL"]
+CONVERTER_TRIGGER_URL = os.environ["CONVERTER_TRIGGER_URL"]
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
@@ -197,8 +194,6 @@ def lambda_handler(event, context):
             fire_and_forget(CONVERTER_TRIGGER_URL, {**next_payload, "upload_files": run["upload_files"]})
             log("→ Handed off to conversion (new uploads)")
         elif not run["summary_done"]:
-            if not EXTRACT_API_URL:
-                raise RuntimeError("EXTRACT_API_URL is not configured")
             fire_and_forget(EXTRACT_API_URL, next_payload)
             log("→ Triggered summarization")
 

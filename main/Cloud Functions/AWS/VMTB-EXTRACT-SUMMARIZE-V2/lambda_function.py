@@ -1,8 +1,10 @@
+import os
+
 import boto3
 
 s3 = boto3.client("s3")
 
-PROMPT_BUCKET = "vmtb-bedrock-qwen-bucket-v2"
+PROMPT_BUCKET = os.environ["BUCKET_NAME"]
 PROMPT_PREFIX = "prompts/"
 
 def load_prompt_from_s3(filename: str) -> str:
@@ -39,11 +41,10 @@ import s3_keys
 # ============================================================================
 # Configuration
 # ============================================================================
-BUCKET = "vmtb-bedrock-qwen-bucket-v2"
-MODEL_ID_VL = "qwen.qwen3-vl-235b-a22b"  # For OCR/extraction
-MODEL_ID_TEXT = "qwen.qwen3-235b-a22b-2507-v1:0"  # For summarization
+BUCKET = os.environ["BUCKET_NAME"]
+MODEL_ID_VL = os.environ["VISION_MODEL_ID"]  # For OCR/extraction
+MODEL_ID_TEXT = os.environ["TEXT_MODEL_ID"]  # For summarization
 BATCH_SIZE = 1
-# ANONYMIZE_API = "https://gzgrswe52e.execute-api.ap-south-1.amazonaws.com/dev/anonymize"
 
 # Bedrock native structured-output schema for the summarization call: forces the
 # response to be a JSON object with the clinical summary plus patient age/sex,
@@ -89,7 +90,7 @@ boto_config = Config(
 )
 
 s3 = boto3.client("s3")
-bedrock = boto3.client("bedrock-runtime", region_name="ap-south-1", config=boto_config)
+bedrock = boto3.client("bedrock-runtime", config=boto_config)  # region: the Lambda's own
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
 
 # ============================================================================

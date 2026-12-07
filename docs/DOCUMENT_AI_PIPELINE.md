@@ -12,9 +12,9 @@ distinct from the **legacy voice-dictation pipeline** (do not touch — see
 completely different purpose.
 
 **Source location:** `main/Cloud Functions/` (AWS Lambdas + one GCP Cloud
-Run job/service), `main/Supabase Edge Functions/`, and `prompts/` — all
-currently **git-untracked** despite being live infrastructure (per the root
-`CLAUDE.md`).
+Run job/service) and `prompts/`, both tracked in git. Deploys are manual,
+so the live code can lag `main`: diff what is deployed before assuming the
+repo matches.
 
 ## The chain, in order
 
@@ -285,8 +285,10 @@ call per page:
 5. Drawn with the same `ImageDraw.rectangle(bbox, fill="white")` primitive
    already used for text PII — solid opaque white, never blur.
 
-Constants (top of `lambda_function.py`, tunable without touching the
-prompt): `VISION_MODEL_ID`, `VISUAL_PII_CONFIDENCE_THRESHOLD = 0.7`,
+Settings: `VISION_MODEL_ID` is an environment variable (see "Lambda
+environment variables" below); the rest are constants at the top of
+`lambda_function.py`, tunable without touching the prompt:
+`VISUAL_PII_CONFIDENCE_THRESHOLD = 0.7`,
 `VISION_MAX_LONG_EDGE = 1600`, `VISION_JPEG_QUALITY = 90`,
 `VISUAL_PII_CATEGORIES`.
 
@@ -316,7 +318,7 @@ prompt): `VISION_MODEL_ID`, `VISUAL_PII_CONFIDENCE_THRESHOLD = 0.7`,
 
 ## AWS Lambda + API Gateway reference
 
-All 11 Lambdas run in **`ap-south-1` only**, behind one API Gateway
+All 15 Lambdas run in **`ap-south-1` only**, behind one API Gateway
 (`gzgrswe52e.execute-api.ap-south-1.amazonaws.com/dev/...`,
 `VMTB-BEDROCK-QWEN-API-V2`). A `us-east-1` Lambda
 (`VMTB-BEDROCK-DOCKER-US-V1`) and its routes are confirmed dead/legacy — see
@@ -345,6 +347,46 @@ Also present but **orphaned** (API Gateway integrations with no route
 attached, pointing at functions that no longer exist —
 `VMTB-Audio-Transcribe`, `TEST-PP-OCRv5`, `ocr-demo`): harmless clutter, no
 action needed unless doing a general API Gateway cleanup.
+
+### Lambda environment variables
+
+Anything that names another resource is read from the Lambda's environment
+with **no fallback** (`os.environ["X"]` at load): a missing variable stops the
+Lambda before it handles anything, and CloudWatch names the variable. That is
+deliberate — the alternative, a fallback, silently keeps calling an old URL.
+Set a variable before deploying code that needs it.
+
+`aws lambda update-function-configuration --environment` **replaces the whole
+set**: read the current variables, add or change only yours, and send the
+merged set, or you wipe the Supabase keys. The region is never a variable —
+`AWS_REGION` is reserved and set by Lambda, and boto3 uses it.
+
+| Lambda | Variables it requires |
+|---|---|
+| `VMTB-CONVERT-DOC2PNG-V2` | `BUCKET_NAME`, `EXTRACT_API_URL` (the `/extract` route), `OCR_TRIGGER_URL` (the GCP `trigger-ocr-service` `/trigger` URL — which GCP project it points at is set here) |
+| `VMTB-APPLY-REDACTION-CHANGES-V2` | `BUCKET_NAME`, `EXTRACT_API_URL`, `CONVERTER_TRIGGER_URL` (the `/trigger-converter-files-to-png` route), `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
+| `VMTB-EXTRACT-SUMMARIZE-V2` | `BUCKET_NAME` (documents and `prompts/`), `TEXT_MODEL_ID`, `VISION_MODEL_ID`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
+| `VMTB-OCR2ANO-V2` | `BUCKET_NAME`, `TEXT_MODEL_ID`, `VISION_MODEL_ID`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
+| `VMTB-GET-REPORTS` | `BUCKET_NAME`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (reads `case_documents`, issue #72) |
+| `VMTB-TRIGGER-APPLY-REDACTION-CHANGES-V2` | `TARGET_FUNCTION_NAME` (`VMTB-APPLY-REDACTION-CHANGES-V2`) |
+| `VMTB-Profile-Photo-Presign` | `BUCKET_NAME`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
+| `VMTB-S3-Presigned-URLS-V2`, `VMTB-S3-PRESIGNED-URLS_4_UPLOAD_NEW_DOCUMENTS_V2`, `VMTB-DELETE-OBJECT`, `VMTB-GET-ORIGINALS-V2` | `BUCKET_NAME` |
+| `200-OK-V2` | `TARGET_API_URL` (the `/converter-files-to-png` route; if unset it silently forwards nothing) |
+
+Model IDs: `TEXT_MODEL_ID` is `qwen.qwen3-235b-a22b-2507-v1:0` and
+`VISION_MODEL_ID` is `qwen.qwen3-vl-235b-a22b`. A replacement text model for
+Extract must support Bedrock structured outputs (`outputConfig.textFormat`);
+the token prices in Extract's code are used only for cost logging and would
+go stale.
+
+These stay in code on purpose, because other code, the frontend, the Android
+app, the database or an S3 rule must agree with them: the `ANO_`/`DELETE_`
+prefixes and key layout (`s3_keys.py`), `VALID_STYLES`,
+`ORIGINALS_RETENTION_DAYS` and the `ManualRedactionOriginal` tag (S3
+lifecycle rule), `MAX_UPLOAD_BYTES` (the profile UI's "max 2 MB"), URL
+expiries, timeouts, and the visual-PII tuning constants. The three legacy
+voice-dictation Lambdas have their own, older set of variables and are not
+covered here.
 
 ## Manual anonymization editor (added 2026-09-14)
 

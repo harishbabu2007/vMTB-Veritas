@@ -1,11 +1,12 @@
 import json
+import os
 import boto3
 
 import s3_keys
 
 s3 = boto3.client("s3")
 
-BUCKET_NAME = "vmtb-bedrock-qwen-bucket-v2"
+BUCKET_NAME = os.environ["BUCKET_NAME"]
 
 def lambda_handler(event, context):
     try:
