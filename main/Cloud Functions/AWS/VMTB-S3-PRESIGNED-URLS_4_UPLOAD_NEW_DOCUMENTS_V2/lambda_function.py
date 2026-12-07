@@ -1,9 +1,10 @@
 import json
+import os
 import boto3
 
 s3 = boto3.client("s3")
 
-BUCKET_NAME = "vmtb-bedrock-qwen-bucket-v2"
+BUCKET_NAME = os.environ["BUCKET_NAME"]
 URL_EXPIRATION_SECONDS = 900  # 15 minutes
 
 

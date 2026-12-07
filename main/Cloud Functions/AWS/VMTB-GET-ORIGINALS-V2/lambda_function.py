@@ -8,7 +8,7 @@ import s3_keys
 
 s3 = boto3.client("s3")
 
-BUCKET_NAME = "vmtb-bedrock-qwen-bucket-v2"
+BUCKET_NAME = os.environ["BUCKET_NAME"]
 URL_EXPIRATION = 900  # 15 minutes — same convention as VMTB-GET-REPORTS
 
 # Only ever serves uploads/{request_id}/originals/ — the retained unredacted

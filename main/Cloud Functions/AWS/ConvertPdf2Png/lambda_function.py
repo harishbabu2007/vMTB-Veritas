@@ -16,9 +16,9 @@ import s3_keys
 s3_client = boto3.client('s3')
 
 # Environment variables
-BUCKET_NAME = 'vmtb-bedrock-qwen-bucket-v2'
-EXTRACT_LAMBDA_API = 'https://gzgrswe52e.execute-api.ap-south-1.amazonaws.com/dev/extract'
-ANONYMIZE_LAMBDA_API = 'https://trigger-ocr-service-622331214924.asia-south1.run.app/trigger'
+BUCKET_NAME = os.environ["BUCKET_NAME"]
+EXTRACT_API_URL = os.environ["EXTRACT_API_URL"]  # /extract (VMTB-EXTRACT-SUMMARIZE-V2)
+OCR_TRIGGER_URL = os.environ["OCR_TRIGGER_URL"]  # GCP trigger-ocr-service /trigger
 
 def lambda_handler(event, context):
     """
@@ -87,7 +87,7 @@ def lambda_handler(event, context):
             print("All files failed to process")
 
         trigger_lambda_api(
-            EXTRACT_LAMBDA_API,
+            EXTRACT_API_URL,
             request_id,
             case_id,
             additional_data,
@@ -96,7 +96,7 @@ def lambda_handler(event, context):
         )
 
         trigger_anonymize_api(
-            ANONYMIZE_LAMBDA_API,
+            OCR_TRIGGER_URL,
             request_id
         )
 

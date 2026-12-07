@@ -15,14 +15,13 @@ from s3_keys import ANONYMIZED_PREFIX, extract_page_number
 # =========================
 # CONFIG
 # =========================
-AWS_REGION = "ap-south-1"
-MODEL_ID = "qwen.qwen3-235b-a22b-2507-v1:0"
-S3_BUCKET = "vmtb-bedrock-qwen-bucket-v2"
+MODEL_ID = os.environ["TEXT_MODEL_ID"]
+S3_BUCKET = os.environ["BUCKET_NAME"]
 
 # Phase 3: visual/non-text PII detection (logos, signatures, stamps, QR/barcodes,
 # photographs, handwritten identifiers, patient labels). See
 # PHASE3_VISUAL_ANONYMIZATION.md in this directory for the full design writeup.
-VISION_MODEL_ID = "qwen.qwen3-vl-235b-a22b"
+VISION_MODEL_ID = os.environ["VISION_MODEL_ID"]
 VISUAL_PII_CONFIDENCE_THRESHOLD = 0.7
 VISION_MAX_LONG_EDGE = 1600  # px, provisional — see PHASE3_VISUAL_ANONYMIZATION.md
 VISION_JPEG_QUALITY = 90
@@ -41,7 +40,7 @@ SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
 # CLIENTS
 # =========================
 s3 = boto3.client("s3")
-bedrock = boto3.client("bedrock-runtime", region_name=AWS_REGION)
+bedrock = boto3.client("bedrock-runtime")  # region: the Lambda's own
 
 
 def load_prompt_from_s3(filename):
