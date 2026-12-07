@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This repo also has a root `AGENTS.md` — kept intentionally short, as a pointer to this file and `docs/` for tools that look for `AGENTS.md` by convention. This file is the one kept detailed and current.
 
-**Before touching AWS/GCP infrastructure or assuming what's deployed where, read `docs/CLOUD_INVENTORY.md`.** The Supabase/AWS/GCP accounts behind this repo are shared with unrelated projects (a "PGx" pharmacogenomics project, a couple of other GCP projects) — that doc records exactly what's in scope, what to ignore, and — most importantly — that **GCP is mid-migration across two projects** (`vmtb` = old, still hosts the document-anonymization pipeline; `vmtb-new` = current, hosts the live meeting/transcription pipeline). Don't assume a resource lives in the project you happen to be looking at.
+**Before touching AWS/GCP infrastructure or assuming what's deployed where, read `docs/CLOUD_INVENTORY.md`.** The Supabase/AWS/GCP accounts behind this repo are shared with unrelated projects (a "PGx" pharmacogenomics project, a couple of other GCP projects) — that doc records exactly what's in scope, what to ignore, and — most importantly — that **GCP is mid-migration across two projects** (`vmtb` = old; `vmtb-new` = current, hosts the live meeting/transcription pipeline and, since 2026-12-07, the OCR trigger the document-anonymization pipeline calls). Don't assume a resource lives in the project you happen to be looking at.
 
 ## Project Overview
 
@@ -60,7 +60,7 @@ To run a single test file with vitest: `npm test -- path/to/file.test.ts`. To ru
 
 ### Document AI pipeline (`main/Cloud Functions/`)
 
-Turns an uploaded case document into a structured, anonymized, summarized report — presign → PDF→PNG → GCP OCR/anonymize (PaddleOCR + Bedrock, runs in the **old `vmtb` GCP project**) → extract/summarize (Bedrock, LangGraph) → get/delete. Uploaded files and anonymized PDFs live in S3 (`vmtb-bedrock-qwen-bucket-v2`); the AI summary text itself lives in Postgres (`cases.summary`/`ai_generated_summary`), not only in S3.
+Turns an uploaded case document into a structured, anonymized, summarized report — presign → PDF→PNG → GCP OCR/anonymize (PaddleOCR + Bedrock; the converter calls the OCR trigger in **`vmtb-new`** since 2026-12-07, via its `OCR_TRIGGER_URL` variable) → extract/summarize (Bedrock, LangGraph) → get/delete. Uploaded files and anonymized PDFs live in S3 (`vmtb-bedrock-qwen-bucket-v2`); the AI summary text itself lives in Postgres (`cases.summary`/`ai_generated_summary`), not only in S3.
 
 The summarization step also extracts **patient age and sex** from the documents — via Bedrock native structured outputs, not a prose request — so those are never typed in by the user; they populate `cases.patient_age`/`cases.patient_sex` and are nullable, so every read site must guard them. **`patient_name` is never extracted or written by any Lambda**: it is sensitive PII, it is deliberately absent from the output schema, and that is a hard constraint on any change to this pipeline's prompts or schema. All AWS Lambdas run in `ap-south-1` only. **Deployment settings — bucket, URLs of the next hop, function names, Bedrock model IDs — are read from each Lambda's environment variables, with no fallback**: a missing one stops the Lambda at load with the variable's name in CloudWatch. Change them in the Lambda's configuration, not in code, and remember `update-function-configuration --environment` replaces the whole set (merge, don't overwrite). Per-Lambda list: "Lambda environment variables" in `docs/DOCUMENT_AI_PIPELINE.md`. Live code can lag `main` — merging deploys nothing — so diff the deployed code before assuming the repo matches.
 
@@ -100,8 +100,8 @@ The legacy voice-dictation pipeline — `main/src/services/voiceTranscriptionSer
 | GCP (`vmtb-new` project) | Cloud Run (services, `asia-southeast1`) | `jitsi-activation-backend`, `opus-transcriber-proxy`, `transcript-worker` |
 | GCP (`vmtb-new` project) | Cloud Run GPU | `stt-service` (faster-whisper streaming), scale-to-zero |
 | GCP (`vmtb-new` project) | Pub/Sub topic `meeting-transcripts` + GCS bucket `vmtb-transcripts` | `meeting.completed` event fan-out; transcript file storage |
-| GCP (`vmtb` project — old) | Cloud Run service (`trigger-ocr-service`, `asia-south1`) | Fronts the PaddleOCR job below |
-| GCP (`vmtb` project — old) | Cloud Run Job (`paddle-ocr-job`, GPU, `us-east4`) | One-shot PaddleOCR pass per document batch — the anonymization pipeline's OCR step |
+| GCP (`vmtb-new` project) | Cloud Run service (`trigger-ocr-service`, `asia-south1`) | The OCR trigger the converter calls since 2026-12-07; launches the PaddleOCR job — one GPU pass per document batch, the anonymization pipeline's OCR step |
+| GCP (`vmtb` project — old) | Cloud Run service `trigger-ocr-service` (`asia-south1`) + Job `paddle-ocr-job` (GPU, `us-east4`) | The previous OCR trigger and job; the converter stopped calling this trigger on 2026-12-07 |
 | Third-party | Gupshup | WhatsApp Business API for OTP and notifications |
 | GCP (`vmtb-new` project) | Vertex AI Chat Completions (`google/gemini-3.1-flash-lite`) | Minutes-of-Meeting generation in `transcript-worker` (OpenAI-compatible endpoint + ADC; code is provider-agnostic) |
 

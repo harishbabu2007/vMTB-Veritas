@@ -50,12 +50,14 @@ repo matches.
    PyMuPDF) renders each uploaded page to PNG, then calls onward to the GCP
    OCR trigger and the extraction Lambda.
 
-3. **OCR + anonymize.** `Trigger-GCP-jobs` (Cloud Run service,
-   `main/Cloud Functions/GCP/`, deployed as `trigger-ocr-service` in the
-   **old `vmtb` GCP project** — see `docs/CLOUD_INVENTORY.md`) launches
-   `GCP-Jobs` (deployed as `paddle-ocr-job`), a Cloud Run **Job** — runs to
-   completion, not a long-lived service, region `us-east4` — that runs
-   PaddleOCR on GPU to locate text/PII regions and writes OCR output to
+3. **OCR + anonymize.** The converter POSTs `{request_id}` to the URL in
+   its `OCR_TRIGGER_URL` variable — since 2026-12-07 `trigger-ocr-service`
+   in the **`vmtb-new` GCP project**; before that, the same service in the
+   old `vmtb` project (see `docs/CLOUD_INVENTORY.md`). That service
+   (`Trigger-GCP-jobs`, `main/Cloud Functions/GCP/`) launches `GCP-Jobs`
+   (deployed as `paddle-ocr-job`), a Cloud Run **Job** — runs to
+   completion, not a long-lived service — that runs PaddleOCR on GPU to
+   locate text/PII regions and writes OCR output to
    `uploads/{request_id}/results/ocr_full.json`.
 
    `VMTB-OCR2ANO-V2` then:
@@ -76,9 +78,10 @@ repo matches.
      (`ANONYMIZE_INCOMPLETE`) if one of the run's own uploads wasn't
      published. See "Edits and pipeline runs" below.
 
-   This whole step runs in the **old `vmtb` GCP project**, not `vmtb-new`
-   (which hosts the unrelated meeting/transcription pipeline) — see
-   `docs/CLOUD_INVENTORY.md`.
+   The GCP half of this step (trigger + OCR job) is whichever project
+   `OCR_TRIGGER_URL` points at — `vmtb-new` since 2026-12-07, the same
+   project as the unrelated meeting/transcription pipeline. The AWS half
+   (`VMTB-OCR2ANO-V2`, called back through `POST /ocr2ano`) is unchanged.
 
 4. **Extract + summarize.** `VMTB-EXTRACT-SUMMARIZE-V2` runs a LangGraph
    state machine (traced via LangSmith) over Bedrock's Qwen3-VL
