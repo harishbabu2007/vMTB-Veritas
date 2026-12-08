@@ -294,8 +294,8 @@ The meetings dominate at this ratio. Document processing only overtakes meetings
 
 ## Appendix B: assumptions and things we could not read directly
 
-1. **Lambda memory sizes.** 1024 MB and 2048 MB are assumed for the three main Lambdas. If they are actually configured at 3032 MB, the compute lines roughly triple, which adds about ₹1 per report. Still small next to the model calls.
-2. **`paddle-ocr-job` runtime.** The job spec (8 vCPU, 32 GiB, 1× L4) was read live from `vmtb-new`, but the 65-second runtime comes from three executions of documents we have not seen. A dense 10-page scan could take longer and push the OCR line past ₹4.
+1. **Lambda memory sizes.**  1024 MB and 2048 MB are assumed for the three main Lambdas. If they are actually configured at 3032 MB, the compute lines roughly triple, which adds about ₹1 per report. Still small next to the model calls.
+2. **`paddle-ocr-job` runtime.** For the job spec (8 vCPU, 32 GiB, 1× L4) A dense 10-page scan could take longer and push the OCR line past ₹4.
 3. **Token counts.** Prompt sizes come from the actual files in `prompts/`, but page content varies, and image tokenisation (roughly 32 pixels per token, with some hosted versions capping at 1,280 tokens per image) carries up to about 2.7× uncertainty on the vision lines.
 4. **Gupshup billing model.** The ₹0.145 rate is from Gupshup's rupee pay-as-you-go rate card (updated 13 Oct 2026). Their USD self-serve model ($0.001 per message plus Meta at actuals) would come to about ₹0.24 with GST instead, and their pricing page contradicts itself on whether there is a ₹0 or a ₹5,999 monthly platform fee. Which of these applies to our account was not verified.
 
