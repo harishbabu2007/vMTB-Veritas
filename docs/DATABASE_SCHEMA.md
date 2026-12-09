@@ -138,6 +138,15 @@ RLS-off, like the rest of the pipeline tables.
   made them inert regardless. Writes are service-role-only via grants
   (service role bypasses RLS).
 
+All of that changes once issue #90's migrations are applied (deploy order
+is in both headers — the document Lambdas must already run on
+`SUPABASE_SERVICE_ROLE_KEY` first): `20261015_redaction_tables_rls_grants.sql`
+turns RLS on for the three `case_document_*` tables and for
+`case_pipeline_runs` (revoking `anon`), and
+`20261209_issue90_pipeline_rpcs_service_role.sql` adds the
+`case_pipeline_runs` owner-read policy and takes the `pipeline_*` RPCs
+away from `anon`/`authenticated`.
+
 **RLS NOT enabled — wide open at the table level:**
 - `cases`, `case_documents`, `mtb_members`, `meeting_sessions`,
   `meeting_participants` — all have `CREATE POLICY` statements defined
@@ -165,13 +174,15 @@ RLS-off, like the rest of the pipeline tables.
   data.
 - `case_document_redactions`, `case_document_versions`,
   `case_document_retention` — same "policies defined, RLS not switched on"
-  pattern as the first group above, but this one is **deliberate and
+  pattern as the first group above, but this one was **deliberate and
   tracked**, not inherited baseline debt: these were originally designed
   with RLS on and writes restricted to the service role, relaxed to match
   this table's baseline on purpose since the manual anonymization editor
-  had no real users yet at the time. See `docs/LEGACY_AND_KNOWN_ISSUES.md`
-  and `main/supabase/migrations_deferred/` for the ready-to-run migration
-  that locks this back down.
+  had no real users yet at the time. Since issue #90 that lock-down is in
+  `../supabase/migrations/20261015_redaction_tables_rls_grants.sql`
+  (RLS on, `anon` revoked, writes service-role only) — apply it only after
+  the document Lambdas run on `SUPABASE_SERVICE_ROLE_KEY`. See
+  `docs/LEGACY_AND_KNOWN_ISSUES.md`.
 
 **To enable enforcement** for the 10 tables that already have policies
 defined (dead code, ready to activate): `ALTER TABLE <table> ENABLE ROW
@@ -312,7 +323,9 @@ granted to `authenticated`: `commit_case_edits`, `create_case_with_initial_run`
 `start_initial_run`, `start_regeneration` (the 5-per-case regenerate cap),
 `retry_case_run`, `verify_case_summary`, `save_case_summary_edit`,
 `get_case_run_state`. Called
-by the Lambdas with the anon key (granted to `anon`): `pipeline_begin`,
+by the Lambdas with the service-role key (granted to `service_role` only
+since issue #90 — revoked from `anon`/`authenticated`/`PUBLIC`):
+`pipeline_begin`,
 `pipeline_is_current`, `pipeline_mark_step`, `pipeline_mark_anonymized`,
 `pipeline_finish_anonymize`, `pipeline_write_summary`, `pipeline_fail`.
 `pipeline_finish_anonymize` / `pipeline_mark_anonymized` also stamp

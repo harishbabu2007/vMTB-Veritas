@@ -49,15 +49,20 @@ S3_BUCKET = os.environ["BUCKET_NAME"]
 EXTRACT_API_URL = os.environ["EXTRACT_API_URL"]
 CONVERTER_TRIGGER_URL = os.environ["CONVERTER_TRIGGER_URL"]
 
+# Service-role key (issue #90): this Lambda has no user JWT, and with the
+# pipeline_* RPCs and the case tables locked down the anon key can no longer
+# reach them.
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
 
 s3 = boto3.client("s3")
 
+# Whether this succeeded is checked at the top of lambda_handler (fail
+# loudly, like VMTB-GET-REPORTS) rather than raising at import.
 supabase: Client = None
-if SUPABASE_URL and SUPABASE_ANON_KEY:
+if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY:
     try:
-        supabase = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+        supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
     except Exception as e:
         print(f"[{datetime.utcnow().isoformat()}] WARNING: Failed to initialize Supabase client: {str(e)}")
 
@@ -151,9 +156,13 @@ def lambda_handler(event, context):
     run_id = body.get("run_id")
     if not run_id:
         return {"statusCode": 400, "body": json.dumps({"error": "run_id is required"})}
+    # Fail loudly, like VMTB-GET-REPORTS (issue #90): everything below
+    # reads and writes through this client — a missing service-role key
+    # must abort the invocation, not degrade into skipped work.
     if not supabase:
-        log("ERROR: Supabase client not initialized (SUPABASE_URL/SUPABASE_ANON_KEY missing?)")
-        return {"statusCode": 500, "body": json.dumps({"error": "Supabase client not initialized"})}
+        raise RuntimeError(
+            "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured on this Lambda"
+        )
 
     run = redaction_core.pipeline_begin(supabase, run_id)
     if not run:

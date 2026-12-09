@@ -367,9 +367,9 @@ merged set, or you wipe the Supabase keys. The region is never a variable —
 | Lambda | Variables it requires |
 |---|---|
 | `VMTB-CONVERT-DOC2PNG-V2` | `BUCKET_NAME`, `EXTRACT_API_URL` (the `/extract` route), `OCR_TRIGGER_URL` (the GCP `trigger-ocr-service` `/trigger` URL — which GCP project it points at is set here) |
-| `VMTB-APPLY-REDACTION-CHANGES-V2` | `BUCKET_NAME`, `EXTRACT_API_URL`, `CONVERTER_TRIGGER_URL` (the `/trigger-converter-files-to-png` route), `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
-| `VMTB-EXTRACT-SUMMARIZE-V2` | `BUCKET_NAME` (documents and `prompts/`), `TEXT_MODEL_ID`, `VISION_MODEL_ID`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
-| `VMTB-OCR2ANO-V2` | `BUCKET_NAME`, `TEXT_MODEL_ID`, `VISION_MODEL_ID`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
+| `VMTB-APPLY-REDACTION-CHANGES-V2` | `BUCKET_NAME`, `EXTRACT_API_URL`, `CONVERTER_TRIGGER_URL` (the `/trigger-converter-files-to-png` route), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
+| `VMTB-EXTRACT-SUMMARIZE-V2` | `BUCKET_NAME` (documents and `prompts/`), `TEXT_MODEL_ID`, `VISION_MODEL_ID`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
+| `VMTB-OCR2ANO-V2` | `BUCKET_NAME`, `TEXT_MODEL_ID`, `VISION_MODEL_ID`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` |
 | `VMTB-GET-REPORTS` | `BUCKET_NAME`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (reads `case_documents`, issue #72) |
 | `VMTB-TRIGGER-APPLY-REDACTION-CHANGES-V2` | `TARGET_FUNCTION_NAME` (`VMTB-APPLY-REDACTION-CHANGES-V2`) |
 | `VMTB-Profile-Photo-Presign` | `BUCKET_NAME`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` |
@@ -425,12 +425,13 @@ surfaces as a plain message rather than an error). No "final bake" step is
 needed at day 30 — the anonymized file is always already up to date, since
 every edit regenerates it immediately.
 
-**Security note (deliberate, tracked):** the three new tables have RLS
-*disabled* right now, matching this schema's existing baseline, rather
-than the service-role-only write model they were originally designed
-with — see `docs/LEGACY_AND_KNOWN_ISSUES.md` and
-`main/supabase/migrations_deferred/` for why and the ready-to-run
-follow-up migration.
+**Security note:** issue #90 switches the three tables to RLS *enabled*
+with writes restricted to the service role — the model they were
+originally designed with. `20261015_redaction_tables_rls_grants.sql`
+(folded together with the former `migrations_deferred/` lock-down) is what
+turns that on, and it must not be applied before the three document Lambdas
+(Apply / Extract / OCR2ANO) run on `SUPABASE_SERVICE_ROLE_KEY`. See
+`docs/LEGACY_AND_KNOWN_ISSUES.md`.
 
 New routes/Lambdas: `POST /apply-redaction-changes`,
 `POST /trigger-apply-redaction-changes`, `GET /get-originals` — full detail
@@ -535,7 +536,13 @@ Verifying writes `cases.verified_generation` and `cases.verified_snapshot`
 ### Guarantees and their limit
 
 Every app code path and every race between runs is covered by the backend.
-The limit is RLS: `case_pipeline_runs` and the document tables have RLS off,
-and the `pipeline_*` RPCs are granted to `anon` (the Lambdas use the anon
-key), so a hand-crafted client could still write directly. See
-`docs/LEGACY_AND_KNOWN_ISSUES.md`.
+The limit used to be RLS: `case_pipeline_runs` and the document tables
+had RLS off and the `pipeline_*` RPCs were granted to `anon` (the Lambdas
+used the anon key), so a hand-crafted client could still write directly.
+Issue #90 closes that: the Lambdas now read `SUPABASE_SERVICE_ROLE_KEY`,
+and once its two migrations are applied (`20261015_redaction_tables_rls_grants.sql`
+— RLS on for the document tables and `case_pipeline_runs`;
+`20261209_issue90_pipeline_rpcs_service_role.sql` — owner-read policy plus
+`pipeline_*` granted to `service_role` only) no client holding the anon
+key can reach any of it. Apply them only after the Lambdas are
+redeployed — see `docs/LEGACY_AND_KNOWN_ISSUES.md`.

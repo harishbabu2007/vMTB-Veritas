@@ -205,16 +205,18 @@ def upsert_originals_retention(supabase_client, case_id, request_id, document_na
     not just record the very first pass. Mirrors (and must stay in sync
     with, in days) the S3 Lifecycle Rule on that prefix — see
     ORIGINALS_RETENTION_DAYS and docs/DOCUMENT_AI_PIPELINE.md.
+
+    Raises if the upsert fails (issue #90): the S3 originals were just
+    written, so a silently dropped retention stamp would leave the
+    lifecycle clock untracked with nothing to show for it. `log` is kept
+    for the callers' signature; failures are no longer logged-and-swallowed.
     """
-    try:
-        supabase_client.table("case_document_retention").upsert({
-            "case_id": case_id,
-            "request_id": request_id,
-            "document_name": document_name,
-            "originals_retained_at": datetime_now_iso(),
-        }, on_conflict="case_id,document_name").execute()
-    except Exception as e:
-        log(f"WARNING: failed to upsert originals retention for '{document_name}': {str(e)}")
+    supabase_client.table("case_document_retention").upsert({
+        "case_id": case_id,
+        "request_id": request_id,
+        "document_name": document_name,
+        "originals_retained_at": datetime_now_iso(),
+    }, on_conflict="case_id,document_name").execute()
 
 
 def datetime_now_iso():
@@ -224,16 +226,17 @@ def datetime_now_iso():
 
 def insert_redaction_records(supabase_client, records, log=print):
     """
-    Bulk-insert rows into case_document_redactions. Never raises — a failure
-    to persist redaction metadata must not break the underlying anonymization
-    or regeneration work that already succeeded.
+    Bulk-insert rows into case_document_redactions.
+
+    Raises if the insert fails (issue #90): a redaction batch that didn't
+    persist must fail the run — the caller's publish step never runs, so S3
+    and Postgres stay consistent — instead of being logged and forgotten
+    while the UI reports a saved redaction that does not exist. `log` is
+    kept for the callers' signature.
     """
     if not records:
         return
-    try:
-        supabase_client.table("case_document_redactions").insert(records).execute()
-    except Exception as e:
-        log(f"WARNING: failed to persist {len(records)} redaction record(s): {str(e)}")
+    supabase_client.table("case_document_redactions").insert(records).execute()
 
 
 # ============================================================================
@@ -371,15 +374,16 @@ def deactivate_all_redactions(supabase_client, case_id, request_id, document_nam
     redaction history: the old rows describe regions against page content
     that a full reprocess just regenerated from scratch, so they no longer
     describe anything real.
+
+    Raises if the update fails (issue #90): skipping this silently would
+    leave stale rows active alongside the fresh ones about to be inserted.
+    `log` is kept for the callers' signature.
     """
-    try:
-        supabase_client.table("case_document_redactions").update({
-            "is_active": False,
-            "removed_at": datetime_now_iso(),
-        }).eq("case_id", case_id).eq("request_id", request_id) \
-          .eq("document_name", document_name).eq("is_active", True).execute()
-    except Exception as e:
-        log(f"WARNING: failed to deactivate prior redactions for '{document_name}': {str(e)}")
+    supabase_client.table("case_document_redactions").update({
+        "is_active": False,
+        "removed_at": datetime_now_iso(),
+    }).eq("case_id", case_id).eq("request_id", request_id) \
+      .eq("document_name", document_name).eq("is_active", True).execute()
 
 
 def _insert_version_row(supabase_client, case_id, request_id, document_name, s3_key,

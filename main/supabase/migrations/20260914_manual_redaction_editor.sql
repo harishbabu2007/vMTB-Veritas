@@ -29,10 +29,11 @@
 -- risk to relax to the app's existing baseline now and lock it down before
 -- real users touch it. See docs/LEGACY_AND_KNOWN_ISSUES.md, which now
 -- tracks this alongside the schema's other 16 already-open tables, and
--- main/supabase/migrations_deferred/ for the ready-to-run follow-up
--- migration that enables RLS + restricts writes to service-role-only
--- (requires pulling the Supabase service-role key into these Lambdas'
--- env vars first, which is deliberately deferred until then). The SELECT
+-- the lock-down itself (issue #90) is now in
+-- 20261015_redaction_tables_rls_grants.sql — it enables RLS, restricts
+-- writes to service-role-only, and requires the Supabase service-role key
+-- in these Lambdas' env vars first, so it is applied only after they
+-- switch to it. The SELECT
 -- policies below are kept in place now (inert while RLS is off) precisely
 -- so that follow-up migration only has to flip RLS on and tighten grants —
 -- not redefine the policies too.
