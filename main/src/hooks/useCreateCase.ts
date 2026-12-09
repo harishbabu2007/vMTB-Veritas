@@ -7,6 +7,7 @@ import { useRolePrefix } from '../components/RoleRoute';
 import { useOnboarding } from '../context/OnboardingContext';
 import { showToast } from '../utils/toast';
 import { startRun } from '../services/pipelineService';
+import { supabase } from '../Supabase/client';
 
 interface Document {
   id: string;
@@ -25,7 +26,13 @@ const getUploadConfiguration = async (): Promise<{
   uploadPrefix: string;
   uploadFields: Record<string, string>;
 }> => {
-  const response = await fetch(`${API_BASE}/get-upload-urls`, { method: 'POST' });
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error('You must be logged in to do this.');
+  const response = await fetch(`${API_BASE}/get-upload-urls`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
 
   if (!response.ok) {
     const errorText = await response.text();

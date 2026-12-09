@@ -276,13 +276,17 @@ export const expireAllStaleRuns = () => callRpc<number>('expire_all_stale_runs',
  * two minutes, with a Retry.
  */
 export async function startRun(runId: string): Promise<void> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) throw new PipelineError('NOT_AUTHENTICATED', null, describePipelineError('NOT_AUTHENTICATED'));
+
   let lastError: unknown = null;
   for (const delay of [0, 800, 2400]) {
     if (delay) await new Promise((r) => window.setTimeout(r, delay));
     try {
       const response = await fetch(`${API_BASE}/trigger-apply-redaction-changes`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ run_id: runId }),
       });
       if (response.ok) return;

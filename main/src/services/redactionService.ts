@@ -10,7 +10,16 @@
  * S3 (regenerate the PDF) and the two must never desync.
  */
 
+import { supabase } from '../Supabase/client';
+
 const API_BASE = 'https://gzgrswe52e.execute-api.ap-south-1.amazonaws.com/dev';
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error('You must be logged in to do this.');
+  return { Authorization: `Bearer ${token}` };
+}
 
 // Matches the ANONYMIZED_PREFIX constant in VMTB-OCR2ANO-V2 / the new
 // redaction Lambdas. Kept here (not imported — this is a separate language
@@ -95,8 +104,10 @@ export interface OriginalPage {
  */
 export async function fetchOriginalPages(requestId: string, documentFilename: string): Promise<OriginalPage[]> {
   log('Stage: fetch original pages');
+  const headers = await getAuthHeaders();
   const response = await fetch(
-    `${API_BASE}/get-originals?request_id=${encodeURIComponent(requestId)}&document_name=${encodeURIComponent(documentFilename)}`
+    `${API_BASE}/get-originals?request_id=${encodeURIComponent(requestId)}&document_name=${encodeURIComponent(documentFilename)}`,
+    { headers }
   );
   if (!response.ok) {
     const text = await response.text().catch(() => '');
@@ -128,7 +139,8 @@ export const REPORT_URL_TTL_MS = 15 * 60 * 1000;
  * open a document with a URL from an earlier listing (see fetchFreshReportUrl).
  */
 export async function fetchReportFiles(requestId: string): Promise<ReportFile[]> {
-  const response = await fetch(`${API_BASE}/get-reports?request_id=${encodeURIComponent(requestId)}`);
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_BASE}/get-reports?request_id=${encodeURIComponent(requestId)}`, { headers });
   if (!response.ok) {
     throw new Error(`Failed to fetch reports (HTTP ${response.status})`);
   }
@@ -143,8 +155,10 @@ export async function fetchReportFiles(requestId: string): Promise<ReportFile[]>
  * document gets opened — which S3 answers with 403 AccessDenied.
  */
 export async function fetchFreshReportUrl(requestId: string, filename: string): Promise<string> {
+  const headers = await getAuthHeaders();
   const response = await fetch(
-    `${API_BASE}/get-reports?request_id=${encodeURIComponent(requestId)}&filename=${encodeURIComponent(filename)}`
+    `${API_BASE}/get-reports?request_id=${encodeURIComponent(requestId)}&filename=${encodeURIComponent(filename)}`,
+    { headers }
   );
   if (response.status === 404) {
     throw new Error('This document no longer exists. It may have been removed.');
@@ -167,8 +181,10 @@ export async function fetchFreshReportUrl(requestId: string, filename: string): 
  */
 export async function fetchSignedKeys(requestId: string, keys: string[]): Promise<Record<string, string>> {
   if (keys.length === 0) return {};
+  const headers = await getAuthHeaders();
   const response = await fetch(
-    `${API_BASE}/get-reports?request_id=${encodeURIComponent(requestId)}&version_keys=${encodeURIComponent(keys.join(','))}`
+    `${API_BASE}/get-reports?request_id=${encodeURIComponent(requestId)}&version_keys=${encodeURIComponent(keys.join(','))}`,
+    { headers }
   );
   if (!response.ok) {
     throw new Error(`Couldn't get access to these documents (HTTP ${response.status}).`);

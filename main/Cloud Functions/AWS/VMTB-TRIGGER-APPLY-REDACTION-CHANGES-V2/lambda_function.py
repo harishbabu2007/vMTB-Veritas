@@ -3,6 +3,8 @@ import os
 
 import boto3
 
+import auth_helper
+
 # Starts a committed pipeline run (POST /trigger-apply-redaction-changes).
 #
 # By the time this is called, the user's changes are already saved: the
@@ -24,14 +26,41 @@ TARGET_FUNCTION_NAME = os.environ["TARGET_FUNCTION_NAME"]
 
 HEADERS = {"Content-Type": "application/json"}
 
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+
+import urllib.request
+
+def _case_id_for_run(run_id):
+    req = urllib.request.Request(
+        f"{SUPABASE_URL}/rest/v1/case_pipeline_runs?id=eq.{run_id}&select=case_id&limit=1",
+        headers={
+            "apikey": SUPABASE_SERVICE_ROLE_KEY,
+            "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        rows = json.loads(resp.read().decode("utf-8"))
+    return rows[0]["case_id"] if rows else None
+
 
 def lambda_handler(event, context):
     try:
+        headers = event.get("headers") or {}
+        user_id, auth_error = auth_helper.authenticate(headers)
+        if auth_error:
+            return {"statusCode": auth_error, "headers": HEADERS, "body": json.dumps({"error": "Authentication required."})}
+
         body = event.get("body")
         body = json.loads(body) if body else {}
         run_id = body.get("run_id")
         if not run_id:
             return {"statusCode": 400, "headers": HEADERS, "body": json.dumps({"error": "run_id is required"})}
+
+        case_id = _case_id_for_run(run_id)
+        if not case_id or not auth_helper.check_case_access(user_id, case_id):
+            return {"statusCode": 403, "headers": HEADERS, "body": json.dumps({"error": "No access to this case."})}
 
         lambda_client.invoke(
             FunctionName=TARGET_FUNCTION_NAME,

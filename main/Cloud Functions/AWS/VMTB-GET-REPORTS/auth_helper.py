@@ -35,21 +35,35 @@ def authenticate(headers):
     except Exception:
         return None, 401
 
-def check_case_access(user_id, case_id):
-    if not case_id or not user_id:
-        return False
-    # Using service role key for DB query
-    query = f"/rest/v1/cases?id=eq.{case_id}&or=(owner_id.eq.{user_id},mtb_members.cs.{{%22{user_id}%22}})"
+def _service_get(path):
     req = urllib.request.Request(
-        f"{SUPABASE_URL}{query}",
+        f"{SUPABASE_URL}{path}",
         headers={
             "apikey": SUPABASE_SERVICE_ROLE_KEY,
             "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
+            "Accept": "application/json",
         },
     )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+def check_case_access(user_id, case_id):
+    """True if the caller is the case owner or a member of an MTB the case is shared with."""
+    if not case_id or not user_id:
+        return False
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-            return len(data) > 0
+        # 1) Case owner?
+        rows = _service_get(f"/rest/v1/cases?id=eq.{case_id}&owner_id=eq.{user_id}&select=id&limit=1")
+        if rows:
+            return True
+
+        # 2) Member of an MTB the case is in?
+        #    mtb_cases links cases → MTBs; mtb_members links users → MTBs.
+        rows = _service_get(
+            f"/rest/v1/mtb_cases?case_id=eq.{case_id}"
+            f"&select=mtb_id,mtb_members(user_id)"
+            f"&mtb_members.user_id=eq.{user_id}&limit=1"
+        )
+        return bool(rows)
     except Exception:
         return False
