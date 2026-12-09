@@ -6,6 +6,7 @@ import urllib.request
 import boto3
 
 import s3_keys
+import auth_helper
 
 s3 = boto3.client("s3")
 
@@ -142,8 +143,21 @@ def signable_keys(request_id, raw_keys):
 
 def lambda_handler(event, context):
     try:
+        headers = event.get("headers") or {}
+        user_id, error = auth_helper.authenticate(headers)
+        if error:
+            return {"statusCode": error, "headers": CORS_HEADERS, "body": json.dumps({"error": "Authentication required."})}
+
         params = event.get("queryStringParameters") or {}
         request_id = params.get("request_id")
+        
+        # We need the case_id to check access. 
+        # request_id in these params corresponds to the request_id in the cases table.
+        # But we need case_id.
+        case_id = case_id_for_request(request_id)
+        if not case_id or not auth_helper.check_case_access(user_id, case_id):
+            return {"statusCode": 403, "headers": CORS_HEADERS, "body": json.dumps({"error": "No access to this case."})}
+
         # Optional: re-sign just one document. The frontend calls this right
         # before opening a document, so a list fetched long ago (URLs expire
         # after URL_EXPIRATION) can never hand the viewer an expired URL.
