@@ -10,5 +10,36 @@
       "src": "/(.*)",
       "dest": "/index.html"
     }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(self), display-capture=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy-Report-Only",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://i.ibb.co https://*.supabase.co https://*.s3.amazonaws.com; media-src 'self' blob: https://*.s3.amazonaws.com; connect-src 'self' https://*.supabase.co https://gzgrswe52e.execute-api.ap-south-1.amazonaws.com https://*.a.run.app https://*.s3.amazonaws.com https://*.3billionpairs.com https://meet.vmtb.in; frame-src 'self' https://*.3billionpairs.com https://meet.vmtb.in; object-src 'none'; base-uri 'self'; form-action 'self'"
+        }
+      ]
+    }
   ]
 }
