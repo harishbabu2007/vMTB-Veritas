@@ -1,6 +1,6 @@
 import { ReactNode, useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LogOut, MessageSquare, Settings, ChevronDown, Bell, Upload, Archive, Compass, Sun, Moon, Monitor } from 'lucide-react';
+import { LogOut, MessageSquare, Settings, ChevronDown, Bell, Upload, Archive, Compass, Sun, Moon, Monitor, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useRolePrefix, roleHomePath } from './RoleRoute';
 import { useTheme } from '../context/ThemeContext';
@@ -11,9 +11,10 @@ import { VoiceRecorder } from './VoiceRecorder';
 import { Avatar } from './Avatar';
 import { DismissButton } from './DismissButton';
 import { useIsMobile } from '../hooks/useMobile';
-import { useOpenDialog } from '../hooks/useDialogs';
+import { useOpenDialog, useConfirmAction } from '../hooks/useDialogs';
 import { supabase } from '../Supabase/client';
 import { sendWhatsAppOTP, verifyWhatsAppOTPForExistingUser } from '../services/whatsappOtp';
+import { deleteMyAccount } from '../services/deleteAccount';
 import { OtpCodeInput, type OtpCodeInputHandle } from './OtpCodeInput';
 import { useOtpFlow } from '../hooks/useOtpFlow';
 import { uploadProfilePhoto } from '../services/profilePhoto';
@@ -277,6 +278,21 @@ export function Layout({ children, wide = false }: LayoutProps) {
     navigate('/login', { replace: true });
   };
 
+  // Account deletion (issue #93). The typed confirmation lives in the dialog
+  // below, so a mis-click on "Delete Account" only ever opens a form.
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const deleteAccountAction = useConfirmAction(async () => {
+    await deleteMyAccount();
+    // The account is already gone; this only clears the now-invalid session.
+    await logout();
+    navigate('/login', { replace: true });
+  });
+  const askDeleteAccount = () => {
+    setDeleteConfirmText('');
+    dialog.closeIfOpen('profile');
+    deleteAccountAction.ask();
+  };
+
   const isActive = (path: string) => location.pathname === `${rolePrefix}${path}`;
 
   const greetingText = (() => {
@@ -294,6 +310,7 @@ export function Layout({ children, wide = false }: LayoutProps) {
         <MobileNav
           onProfileClick={() => dialog.show('profile')}
           onFeedbackClick={() => dialog.show('feedback')}
+          onDeleteAccountClick={askDeleteAccount}
         />
       )}
 
@@ -664,6 +681,26 @@ export function Layout({ children, wide = false }: LayoutProps) {
             </div>
           )}
 
+          {/* Account deletion (issue #93): its own section, apart from the
+              save button, so "Save Changes" can never be the button next to
+              a permanent action. */}
+          <div className="border-t border-border pt-4">
+            <p className="text-sm font-medium text-text mb-1">Delete account</p>
+            <p className="text-xs text-text-muted mb-3">
+              Permanently removes your account, your profile and photo, and your voice recordings.
+              Cases you own that are <span className="font-medium text-text">not</span> shared with an
+              MTB are deleted too; cases and MTBs you share are handed to another member so your
+              colleagues keep their work. This cannot be undone.
+            </p>
+            <button
+              onClick={askDeleteAccount}
+              className="flex items-center space-x-2 px-4 py-2 border border-danger-border rounded-lg text-sm font-medium text-danger hover:bg-danger-bg transition-colors"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Delete Account</span>
+            </button>
+          </div>
+
           <div className="flex justify-end space-x-3 pt-3">
             <button
               onClick={() => {
@@ -692,6 +729,66 @@ export function Layout({ children, wide = false }: LayoutProps) {
               {profileLoading ? 'Saving...' : profileSaved ? 'Saved!' : 'Save Changes'}
             </button>
             )}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Delete Account confirm modal (issue #93): typed confirmation, and
+          the action itself is the only thing that can run here. */}
+      <Modal
+        isOpen={deleteAccountAction.open}
+        onClose={deleteAccountAction.cancel}
+        title="Delete your account"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 p-3 bg-danger-bg border border-danger-border rounded-lg">
+            <Trash2 className="w-5 h-5 text-danger flex-shrink-0 mt-0.5" />
+            <p className="text-sm text-text">
+              This permanently deletes your account and everything attached to it: your profile and
+              photo, your voice recordings, and every case you own that is not shared with an MTB.
+              Cases and MTBs shared with colleagues are transferred to another member so their work
+              survives. This cannot be undone.
+            </p>
+          </div>
+
+          <div>
+            <label htmlFor="delete-account-confirm" className="block text-sm font-medium text-text mb-2">
+              Type <span className="font-semibold">DELETE</span> to confirm
+            </label>
+            <input
+              id="delete-account-confirm"
+              type="text"
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+              disabled={deleteAccountAction.pending}
+              autoFocus
+              autoComplete="off"
+              placeholder="DELETE"
+              className="w-full px-4 py-2.5 border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-0 text-sm transition"
+            />
+          </div>
+
+          {deleteAccountAction.error && (
+            <div className="text-sm text-danger bg-danger-bg p-3 rounded-lg border border-danger-border" role="alert">
+              {deleteAccountAction.error}
+            </div>
+          )}
+
+          <div className="flex justify-end space-x-3 pt-3">
+            <button
+              onClick={deleteAccountAction.cancel}
+              disabled={deleteAccountAction.pending}
+              className="px-5 py-2.5 border border-border rounded-lg text-sm font-medium text-text hover:bg-surface-hover transition-colors disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={() => void deleteAccountAction.confirm()}
+              disabled={deleteAccountAction.pending || deleteConfirmText.trim() !== 'DELETE'}
+              className="px-5 py-2.5 text-on-solid rounded-lg text-sm font-medium bg-danger-solid hover:bg-danger-solid-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {deleteAccountAction.pending ? 'Deleting…' : 'Delete my account'}
+            </button>
           </div>
         </div>
       </Modal>

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Menu, X, LogOut, Settings, MessageSquare, Home, Users, Archive, Compass } from 'lucide-react';
+import { Menu, X, LogOut, Settings, MessageSquare, Home, Users, Archive, Compass, Trash2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useRolePrefix, roleHomePath } from './RoleRoute';
 import { useOnboarding } from '../context/OnboardingContext';
@@ -9,9 +9,10 @@ import { Avatar } from './Avatar';
 interface MobileNavProps {
   onProfileClick: () => void;
   onFeedbackClick: () => void;
+  onDeleteAccountClick: () => void;
 }
 
-export function MobileNav({ onProfileClick, onFeedbackClick }: MobileNavProps) {
+export function MobileNav({ onProfileClick, onFeedbackClick, onDeleteAccountClick }: MobileNavProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const { logout, user, role } = useAuth();
@@ -181,6 +182,19 @@ export function MobileNav({ onProfileClick, onFeedbackClick }: MobileNavProps) {
           >
             <MessageSquare className="w-5 h-5" />
             <span className="font-medium">Feedback</span>
+          </button>
+          {/* Opens the same typed-confirmation dialog as the desktop profile
+              modal (issue #93); the drawer closes first so only one overlay
+              is showing. */}
+          <button
+            onClick={() => {
+              setIsMenuOpen(false);
+              onDeleteAccountClick();
+            }}
+            className="flex items-center space-x-3 w-full px-4 py-3 text-left text-danger hover:bg-danger-bg transition-colors"
+          >
+            <Trash2 className="w-5 h-5" />
+            <span className="font-medium">Delete account</span>
           </button>
           {role !== 'mtb_expert' && (
             <>

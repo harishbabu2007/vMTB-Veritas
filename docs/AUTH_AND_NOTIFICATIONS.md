@@ -183,6 +183,54 @@ code → save). `CheckYourEmail.tsx` (a generic "check your email"
 confirmation screen) also exists but is not routed or imported anywhere —
 see `docs/LEGACY_AND_KNOWN_ISSUES.md`.
 
+### Account deletion (issue #93)
+
+A user can delete their own account — a Google Play requirement
+(projecth2025/vmtb-android-app#3 depends on it) — from **Delete account** in
+the profile modal (and from the mobile drawer's Settings section). Both open
+the same confirm dialog with a **typed confirmation**: the button stays
+disabled until `DELETE` is typed, and a mis-click only ever opens the form.
+
+- **Client:** `main/src/services/deleteAccount.ts` →
+  `supabase.functions.invoke('delete_account')`, then `logout()` and a
+  redirect to `/login` (the session's user no longer exists).
+- **Server:** the `delete_account` Edge Function
+  (`main/supabase/functions/delete_account/index.ts`), which in order:
+  1. resolves the caller from the **JWT** (anon-key client + `auth.getUser()`)
+     and deletes only that user — the id is never taken from the body;
+  2. refuses to start at all if `BUCKET_NAME`/AWS credentials are missing, so
+     a half-configured deploy cannot delete an account it cannot clean up;
+  3. transfers **shared** cases to another member of an MTB the case is in
+     (MTB owner first, otherwise the longest-standing member) and MTBs the
+     account owns to a remaining member — `cases.owner_id` is `ON DELETE
+     CASCADE` and is also what masks `patient_name` and gates every write
+     policy, so a case with no owner would be name-masked and uneditable for
+     everyone. Cases with nobody left to hand to (and unshared cases) cascade
+     with the account;
+  4. collects the S3 keys first: `profiles.avatar_key`, the
+     `recordings/{user_id}/` prefix, and `uploads/{request_id}/` for each
+     case that will be deleted (legacy cases with no `request_id` fall back
+     to their `case_documents.storage_path` / `case_document_versions.s3_key`
+     rows);
+  5. `auth.admin.deleteUser(userId)` with the service role;
+  6. purges the collected S3 objects (individual `DeleteObject` calls,
+     failures counted and reported, never hidden);
+  7. writes the `user_deleted` row into `public.auth_audit_logs` **only after
+     the delete succeeded** — the whole point of the issue: the old audit
+     entry was written even when the delete failed.
+
+  Preparation failures return *before* step 5 with "Nothing has been deleted";
+  steps 6–7 are after the point of no return and are reported in the response
+  (`files_failed`, `audit_written`) instead of being thrown.
+
+- **Needs:** the migration
+  `supabase/migrations/20261211_issue93_account_deletion_foreign_keys.sql` applied first, an explicit
+  `supabase functions deploy delete_account`, and the secrets
+  `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`,
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` (default
+  `ap-south-1`), `BUCKET_NAME` — the same bucket the document pipeline and
+  voice dictation write to.
+
 ### Theme (light / dark / system)
 
 A per-user preference, `profiles.theme_preference` (nullable; `light`,

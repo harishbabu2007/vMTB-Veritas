@@ -155,10 +155,11 @@ an oversight (issue #73, section 6).
   still v2, byte-identical apart from that block, so OTP sending was
   unthrottled. Deployed as v3. Same root cause as the `verify_whatsapp_otp`
   case above: a repo-only Edge Function change is not live until deployed.
-- **Deleting a user can silently fail while the audit log says it succeeded.**
-  Most tables cascade from `auth.users`, but `case_document_redactions`
-  (`created_by`/`removed_by`), `case_document_versions.created_by` and
-  `case_follow_ups.created_by` are `NO ACTION`, so any account that has
+- **RESOLVED 2026-12-11 (issue #93) — deleting a user could silently fail
+  while the audit log said it succeeded.** Most tables cascade from
+  `auth.users`, but `case_document_redactions` (`created_by`/`removed_by`),
+  `case_document_versions.created_by`, `case_follow_ups.created_by` and
+  `profiles.linked_clinician_id` were `NO ACTION`, so any account that has
   edited or redacted a document cannot be deleted — the delete transaction
   fails, yet an `auth_audit_logs` `user_deleted` entry is still written.
   Observed live on 2026-09-27 (account with 7 redaction rows survived its own
@@ -166,6 +167,19 @@ an oversight (issue #73, section 6).
   blocker once a Site Data Coordinator is linked to that clinician. No app
   code deletes accounts, so this is dashboard-only — but don't trust the audit
   trail alone to confirm an account is gone.
+  *Fixed by `supabase/migrations/20261211_issue93_account_deletion_foreign_keys.sql`:
+  those five FKs are now `ON DELETE SET NULL`, `profiles_linked_clinician_id_role_check`
+  and `profiles_guard_identity_columns()` were relaxed to accept a coordinator
+  whose link is nulled (losing a link grants nothing; gaining one stays
+  frozen), and `public.auth_audit_logs` — the table the entry was supposed to
+  go to, which did not exist in the database — was created, service-role-only.
+  Account deletion itself is now the `delete_account` Edge Function (JWT
+  verified, shared cases/MTBs transferred to another member before the
+  delete, S3 files purged, audit row written only after a successful delete)
+  behind a typed-confirmation "Delete Account" in the profile modal. The old
+  audit rows were written by the dashboard against a table that no longer
+  exists in the public schema, so pre-2026-12-11 entries cannot be trusted —
+  the same caveat as above, now historical.*
 - **The onboarding tour-restart test helper is not granted to
   `authenticated`.** `onboarding_test_restart_if_new_sign_in()`
   (`20260919_onboarding_test_restart.sql`) fails with "permission denied for
