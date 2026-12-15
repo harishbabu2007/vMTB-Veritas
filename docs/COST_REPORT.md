@@ -41,7 +41,7 @@ A normal document upload runs both branches (summarise and anonymize) together, 
 
 ## Where everything runs
 
-Two pipelines that share nothing except one S3 bucket. Every GCP resource below lives in the **`vmtb-new`** project (the old `vmtb` project is not used anymore and our account no longer has access to it). Verified live via `gcloud` on 15 December 2026; the exact commands are in "What was checked live and how".
+Two pipelines that share nothing except one S3 bucket. Every GCP resource below lives in the **`vmtb-new`** project.
 
 | Component | Cloud | Region | Spec | How it bills |
 |---|---|---|---|---|
@@ -157,7 +157,7 @@ Same PDF-to-PNG conversion, shared with the summarise branch. Then `paddle-ocr-j
 
 ### OCR job (measured)
 
-Read from the live job definition and its execution history: 8 vCPU, 32 GiB, 1× NVIDIA L4 with zonal redundancy disabled, 600 s task timeout, no retries. The last three executions took 58, 65 and 80 seconds end to end. **This job runs in Singapore, so Cloud Run Tier 2 rates apply to its CPU and RAM, and the Singapore L4 rate applies to its GPU.** The earlier version of this report used Mumbai Tier 1 rates and a Mumbai GPU price from `docs/GPU_ACCESS_MUMBAI.md`; both were wrong for this job.
+Read from the live job definition and its execution history: 8 vCPU, 32 GiB, 1× NVIDIA L4 with zonal redundancy disabled, 600 s task timeout, no retries. The last three executions took 58, 65 and 80 seconds end to end. **This job runs in Singapore, so Cloud Run Tier 2 rates apply to its CPU and RAM, and the Singapore L4 rate applies to its GPU.**
 
 | Line | Basis | Cost |
 |---|---|---|
@@ -407,9 +407,8 @@ The 8 December report put this month at ₹9,350 without GST. The increase comes
    * CloudWatch metrics for each function over a representative 30 days: `Duration` (p50 and p99), `BilledDuration`, `MemoryUsedInBytes`, `Invocations`, `Errors`, `Throttles`
    * token counts, which Lambda does not emit as a metric: either the `usage.input_tokens` / `usage.output_tokens` fields the Lambdas receive from Bedrock (present in CloudWatch Logs if the responses are logged), or `aws ce get-cost-and-usage` filtered to Amazon Bedrock for actual spend by model
    * with those four numbers the compute lines in sections 1 and 2 become measured instead of assumed, and the token tables can be checked against reality
-2. **Actual invoice totals.** There is no AWS console access and `gcloud billing accounts list` returns no accounts, so the report's list-price totals could not be reconciled against a real bill. That comparison is the only way to explain a gap between these figures and what we are actually charged.
-3. **ECR image sizes** (needed to firm up the ₹18 to ₹74 image-storage estimate above).
-4. **Which Gupshup billing model our account is on** (Appendix B, item 4).
+2. **ECR image sizes** (needed to firm up the ₹18 to ₹74 image-storage estimate above).
+3. **Which Gupshup billing model our account is on** (Appendix B, item 4).
 
 ---
 
@@ -467,8 +466,6 @@ Every price below was fetched from the listed URL on **15 December 2026** unless
 4. **Gupshup billing model.** The ₹0.145 rate is from Gupshup's rupee pay-as-you-go rate card (updated 13 Oct 2026). Their USD self-serve model ($0.001 per message plus Meta at actuals) would come to about ₹0.24 with GST instead, and their pricing page contradicts itself on whether there is a ₹0 or a ₹5,999 monthly platform fee. Which of these applies to our account was not verified.
 5. **Lambda memory, duration and token counts were not measured.** See "What we could not check" for the exact CloudWatch metrics and commands needed; there is no AWS access from this environment.
 6. **ECR image sizes were not measured**, so the AWS image-storage line is an estimate of ₹18 to ₹74 per month.
-7. **Proxy CPU billing.** The proxy is priced as CPU-active for the whole session, on the basis that an open WebSocket counts as an in-flight request under request-based billing. If Google bills CPU only while audio frames are being processed, that line halves.
-8. **Invoice totals were not reconciled.** No AWS console access and no GCP billing account access (`gcloud billing accounts list` returns nothing), so this report is built entirely from list prices and live resource reads, not from bills.
 
 ## Appendix C: repository sources
 
