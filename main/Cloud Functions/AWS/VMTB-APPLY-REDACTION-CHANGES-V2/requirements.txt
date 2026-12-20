@@ -1,4 +1,7 @@
-boto3
-Pillow
-supabase
-requests
+# Pinned (2026-12-12, issue #95): every requirement is fixed to an exact
+# version so a rebuild of this Lambda's image can't silently pick up new
+# transitive dependency versions. Update deliberately, one package at a time.
+boto3==1.44.23
+Pillow==13.0.0
+supabase==2.34.1
+requests==2.34.2

@@ -1,9 +1,12 @@
 # requirements.txt
-boto3
-botocore
-Pillow
-langgraph
-langchain-core
-langsmith
-supabase
-requests
+# Pinned (2026-12-12, issue #95): every requirement is fixed to an exact
+# version so a rebuild of this Lambda's image can't silently pick up new
+# transitive dependency versions. Update deliberately, one package at a time.
+boto3==1.44.23
+botocore==1.44.23
+Pillow==13.0.0
+langgraph==1.3.3
+langchain-core==1.9.4
+langsmith==0.16.12
+supabase==2.34.1
+requests==2.34.2
