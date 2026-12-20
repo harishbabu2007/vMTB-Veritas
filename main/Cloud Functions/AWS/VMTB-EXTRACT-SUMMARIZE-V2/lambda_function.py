@@ -37,6 +37,7 @@ from document_listing import plan_documents
 import redaction_core
 from redaction_core import RunSuperseded
 import s3_keys
+import prompt_security
 
 # ============================================================================
 # Configuration
@@ -595,8 +596,9 @@ def summarization_node(state: GraphState) -> Dict:
 """
     
     prompt = SUMMARY_PROMPT.format(
-        extracted_documents=extracted_documents_str,
-        additional_data=additional_data
+        marker_id=prompt_security.new_marker_id(),
+        extracted_documents=prompt_security.strip_marker_lines(extracted_documents_str),
+        additional_data=prompt_security.strip_marker_lines(additional_data)
     )
     
     result = call_bedrock_for_summary(prompt, model_id=MODEL_ID_TEXT)
@@ -699,8 +701,9 @@ def run_parallel_ocr_pipeline(input_data: Dict[str, Any]) -> Dict[str, Any]:
             
             result = call_bedrock_for_summary(
                 SUMMARY_PROMPT.format(
+                    marker_id=prompt_security.new_marker_id(),
                     extracted_documents="",
-                    additional_data=additional_data
+                    additional_data=prompt_security.strip_marker_lines(additional_data)
                 ),
                 model_id=MODEL_ID_TEXT
             )
