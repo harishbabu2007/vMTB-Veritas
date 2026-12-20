@@ -26,24 +26,6 @@ TARGET_FUNCTION_NAME = os.environ["TARGET_FUNCTION_NAME"]
 
 HEADERS = {"Content-Type": "application/json"}
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-
-import urllib.request
-
-def _case_id_for_run(run_id):
-    req = urllib.request.Request(
-        f"{SUPABASE_URL}/rest/v1/case_pipeline_runs?id=eq.{run_id}&select=case_id&limit=1",
-        headers={
-            "apikey": SUPABASE_SERVICE_ROLE_KEY,
-            "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        rows = json.loads(resp.read().decode("utf-8"))
-    return rows[0]["case_id"] if rows else None
-
 
 def lambda_handler(event, context):
     try:
@@ -54,12 +36,15 @@ def lambda_handler(event, context):
 
         body = event.get("body")
         body = json.loads(body) if body else {}
-        run_id = body.get("run_id")
-        if not run_id:
+        raw_run_id = body.get("run_id")
+        if not raw_run_id:
             return {"statusCode": 400, "headers": HEADERS, "body": json.dumps({"error": "run_id is required"})}
+        run_id = auth_helper.valid_uuid(raw_run_id)
+        if not run_id:
+            return {"statusCode": 400, "headers": HEADERS, "body": json.dumps({"error": "Invalid run_id"})}
 
-        case_id = _case_id_for_run(run_id)
-        if not case_id or not auth_helper.check_case_access(user_id, case_id):
+        case_id = auth_helper.case_id_for_run(run_id)
+        if not case_id or not auth_helper.is_case_owner(user_id, case_id):
             return {"statusCode": 403, "headers": HEADERS, "body": json.dumps({"error": "No access to this case."})}
 
         lambda_client.invoke(

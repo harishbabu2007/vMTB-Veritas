@@ -1,5 +1,6 @@
 import json
 import os
+
 import boto3
 
 import s3_keys
@@ -9,29 +10,6 @@ s3 = boto3.client("s3")
 
 BUCKET_NAME = os.environ["BUCKET_NAME"]
 
-# Needed for case_id_for_request
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-
-import urllib.parse
-import urllib.request
-
-def supabase_get(path):
-    req = urllib.request.Request(
-        f"{SUPABASE_URL.rstrip('/')}{path}",
-        headers={
-            "apikey": SUPABASE_SERVICE_ROLE_KEY,
-            "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-def case_id_for_request(request_id):
-    query = urllib.parse.urlencode({"select": "id", "request_id": f"eq.{request_id}"})
-    rows = supabase_get(f"/rest/v1/cases?{query}")
-    return rows[0]["id"] if rows else None
 
 def lambda_handler(event, context):
     try:
@@ -40,16 +18,18 @@ def lambda_handler(event, context):
         if error:
             return response(error, {"error": "Authentication required."})
 
-        body = json.loads(event.get("body", "{}"))
-
+        body = event.get("body")
+        body = json.loads(body) if body else {}
         request_id = body.get("request_id")
         files = body.get("delete_files", [])
 
         if not request_id or not isinstance(files, list) or not files:
             return response(400, {"error": "Invalid request body"})
-            
-        case_id = case_id_for_request(request_id)
-        if not case_id or not auth_helper.check_case_access(user_id, case_id):
+        if not auth_helper.valid_uuid(request_id):
+            return response(400, {"error": "Invalid request_id"})
+
+        case_id = auth_helper.case_id_for_request(request_id)
+        if not case_id or not auth_helper.is_case_owner(user_id, case_id):
             return response(403, {"error": "No access to this case."})
 
         renamed = []

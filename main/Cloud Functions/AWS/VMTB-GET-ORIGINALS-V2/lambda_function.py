@@ -32,11 +32,13 @@ def lambda_handler(event, context):
         params = event.get("queryStringParameters") or {}
         request_id = params.get("request_id")
         document_name = params.get("document_name")
-        # request_id here seems to be the case_id or related
         if not request_id or not document_name:
             return response(400, {"error": "request_id and document_name are required"})
+        if not auth_helper.valid_uuid(request_id):
+            return response(400, {"error": "Invalid request_id"})
 
-        if not auth_helper.check_case_access(user_id, request_id):
+        case_id = auth_helper.case_id_for_request(request_id)
+        if not case_id or not auth_helper.is_case_owner(user_id, case_id):
             return response(403, {"error": "No access to this case."})
 
         item_name = s3_keys.item_name(document_name)

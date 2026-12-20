@@ -1,7 +1,5 @@
 import json
 import os
-import urllib.parse
-import urllib.request
 
 import boto3
 
@@ -13,41 +11,10 @@ s3 = boto3.client("s3")
 BUCKET_NAME = os.environ["BUCKET_NAME"]
 URL_EXPIRATION = 900  # 15 minutes
 
-# Issue #72: the document list comes from the database (case_documents), not
-# from re-parsing S3 key names. Reads only — no writes; the service role key
-# is used because this Lambda has no user JWT and needs a stable read of
-# cases/case_documents regardless of RLS.
-SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
-
 CORS_HEADERS = {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*"
 }
-
-
-def supabase_get(path):
-    """GET {SUPABASE_URL}/rest/v1/... and return the rows as a list."""
-    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
-        raise RuntimeError(
-            "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured on this Lambda"
-        )
-    req = urllib.request.Request(
-        f"{SUPABASE_URL.rstrip('/')}{path}",
-        headers={
-            "apikey": SUPABASE_SERVICE_ROLE_KEY,
-            "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def case_id_for_request(request_id):
-    query = urllib.parse.urlencode({"select": "id", "request_id": f"eq.{request_id}"})
-    rows = supabase_get(f"/rest/v1/cases?{query}")
-    return rows[0]["id"] if rows else None
 
 
 def live_document_rows(case_id):
@@ -58,12 +25,11 @@ def live_document_rows(case_id):
     never the S3 listing — decides which documents exist. A name removed and
     later re-added has a fresh live row and counts as live again.
     """
-    query = urllib.parse.urlencode({
+    return auth_helper.service_get("case_documents", {
         "select": "document_name,file_name",
         "case_id": f"eq.{case_id}",
         "deleted_at": "is.null",
     })
-    return supabase_get(f"/rest/v1/case_documents?{query}")
 
 
 def document_filename(row):
@@ -106,7 +72,7 @@ def list_document_filenames(request_id):
     database and confirmed against storage. Sorted, like the S3 listing it
     replaces (S3 returns keys in lexicographic order).
     """
-    case_id = case_id_for_request(request_id)
+    case_id = auth_helper.case_id_for_request(request_id)
     if case_id is None:
         return []
     existing = existing_filenames(request_id)
@@ -150,11 +116,20 @@ def lambda_handler(event, context):
 
         params = event.get("queryStringParameters") or {}
         request_id = params.get("request_id")
-        
-        # We need the case_id to check access. 
-        # request_id in these params corresponds to the request_id in the cases table.
-        # But we need case_id.
-        case_id = case_id_for_request(request_id)
+        if not request_id:
+            return {
+                "statusCode": 400,
+                "headers": CORS_HEADERS,
+                "body": json.dumps({"error": "request_id is required"})
+            }
+        if not auth_helper.valid_uuid(request_id):
+            return {
+                "statusCode": 400,
+                "headers": CORS_HEADERS,
+                "body": json.dumps({"error": "Invalid request_id"})
+            }
+
+        case_id = auth_helper.case_id_for_request(request_id)
         if not case_id or not auth_helper.check_case_access(user_id, case_id):
             return {"statusCode": 403, "headers": CORS_HEADERS, "body": json.dumps({"error": "No access to this case."})}
 
@@ -166,13 +141,6 @@ def lambda_handler(event, context):
         # MTB members viewing the last verified version of a case read the
         # document versions as they were when the owner verified it.
         version_keys = params.get("version_keys")
-
-        if not request_id:
-            return {
-                "statusCode": 400,
-                "headers": CORS_HEADERS,
-                "body": json.dumps({"error": "request_id is required"})
-            }
 
         if version_keys is not None:
             keys = signable_keys(request_id, version_keys.split(","))

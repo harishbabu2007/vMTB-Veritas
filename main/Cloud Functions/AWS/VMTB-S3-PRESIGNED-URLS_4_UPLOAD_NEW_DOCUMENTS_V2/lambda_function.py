@@ -28,17 +28,30 @@ def generate_presigned_post(bucket: str, prefix: str):
 def lambda_handler(event, context):
     try:
         headers = event.get("headers") or {}
-        _, error = auth_helper.authenticate(headers)
+        user_id, error = auth_helper.authenticate(headers)
         if error:
             return {"statusCode": error, "body": json.dumps({"error": "Authentication required."})}
 
-        body = json.loads(event.get("body", "{}"))
+        body = event.get("body")
+        body = json.loads(body) if body else {}
         request_id = body.get("request_id")
 
         if not request_id:
             return {
                 "statusCode": 400,
                 "body": json.dumps({"error": "request_id is required"})
+            }
+        if not auth_helper.valid_uuid(request_id):
+            return {
+                "statusCode": 400,
+                "body": json.dumps({"error": "Invalid request_id"})
+            }
+
+        case_id = auth_helper.case_id_for_request(request_id)
+        if not case_id or not auth_helper.is_case_owner(user_id, case_id):
+            return {
+                "statusCode": 403,
+                "body": json.dumps({"error": "No access to this case."})
             }
 
         prefix = f"uploads/{request_id}/data/"
