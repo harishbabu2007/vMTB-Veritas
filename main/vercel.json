@@ -2,13 +2,41 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "installCommand": "npm install",
-  "routes": [
+  "rewrites": [
     {
-      "handle": "filesystem"
-    },
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ],
+  "headers": [
     {
-      "src": "/(.*)",
-      "dest": "/index.html"
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(self), display-capture=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy-Report-Only",
+          "value": "default-src 'self'; script-src 'self' 'sha256-oNMgtJuKuijBBreFTOCBguC03YyfGuXAWgFV8RE07BQ=' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://i.ibb.co https://*.supabase.co https://*.s3.amazonaws.com https://*.s3.ap-south-1.amazonaws.com https://s3.ap-south-1.amazonaws.com; media-src 'self' blob: https://*.s3.amazonaws.com https://*.s3.ap-south-1.amazonaws.com https://s3.ap-south-1.amazonaws.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://gzgrswe52e.execute-api.ap-south-1.amazonaws.com https://*.a.run.app https://*.s3.amazonaws.com https://*.s3.ap-south-1.amazonaws.com https://s3.ap-south-1.amazonaws.com https://*.3billionpairs.com https://meet.vmtb.in https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdn.jsdelivr.net; frame-src 'self' https://*.3billionpairs.com https://meet.vmtb.in; object-src 'none'; base-uri 'self'; form-action 'self'"
+        }
+      ]
     }
   ]
 }
