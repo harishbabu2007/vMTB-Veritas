@@ -180,27 +180,37 @@ an oversight (issue #73, section 6).
   need a change to `jitsi-activation-backend`). A UX nudge, not a security
   boundary — deliberate, not an oversight. Detail: "Account roles" in
   `docs/CASE_AND_MTB_WORKFLOW.md`.
-- **RLS is also off on the 3 tables added for the manual anonymization
-  editor** (`case_document_redactions`, `case_document_versions`,
-  `case_document_retention` — `main/supabase/migrations/20260914_manual_redaction_editor.sql`),
-  deliberately, not by oversight: they were originally designed with RLS on
-  and writes restricted to the service role (so the browser's anon key
-  can't write a redaction/version row without the corresponding S3 write
-  actually happening), but that requires pulling the Supabase service-role
-  key into 2 Lambdas' env vars — deferred since this feature had no real
-  users yet at the time. **Apply
-  `main/supabase/migrations_deferred/lock_down_manual_redaction_tables.sql`
-  (see that folder's README for the exact steps) before onboarding real
-  users to this feature** — don't let this join the list above
-  indefinitely.
-- **The pipeline-run guarantees stop at RLS.** `case_pipeline_runs` also has
-  RLS off, and the `pipeline_*` RPCs (`pipeline_write_summary`,
-  `pipeline_fail`, `pipeline_mark_step`, …) are granted to `anon` because the
-  Lambdas call them with the anon key — so anyone holding the public anon key
+- **RLS on the 3 tables added for the manual anonymization editor is
+  switched on by issue #90, not by oversight** (`case_document_redactions`,
+  `case_document_versions`,
+  `case_document_retention` — `main/supabase/migrations/20260914_manual_redaction_editor.sql`).
+  They were originally designed with RLS on and writes restricted to the
+  service role (so the browser's anon key can't write a redaction/version
+  row without the corresponding S3 write actually happening), which needs
+  the Supabase service-role key in the writing Lambdas' env vars. The
+  ready-to-run lock-down that used to sit in
+  `main/supabase/migrations_deferred/` is now folded into
+  `main/supabase/migrations/20261015_redaction_tables_rls_grants.sql`
+  (file deleted from the deferred folder), and the Lambdas read
+  `SUPABASE_SERVICE_ROLE_KEY`. **Apply that migration only after the
+  APPLY / EXTRACT / OCR2ANO Lambdas have been redeployed with the key** —
+  see the deploy order in its header (key added → merge → deploy Lambdas →
+  apply migrations).
+- **The pipeline-run guarantees stop at RLS — fixed by issue #90,
+  pending the same deploy order.** `case_pipeline_runs` had RLS off and
+  the `pipeline_*` RPCs (`pipeline_write_summary`, `pipeline_fail`,
+  `pipeline_mark_step`, …) were granted to `anon` because the Lambdas
+  called them with the anon key — so anyone holding the public anon key
   and a run id could mark a run failed or write a summary for the current
-  generation. The owner-facing RPCs do check ownership. The deferred
-  lock-down migration now covers `case_pipeline_runs`; closing the `anon`
-  grants needs the service-role key in the Lambdas (same prerequisite).
+  generation. The owner-facing RPCs do check ownership. Since issue #90
+  the three document Lambdas authenticate with the service-role key;
+  `main/supabase/migrations/20261209_issue90_pipeline_rpcs_service_role.sql`
+  revokes `pipeline_*` EXECUTE from `anon`/`authenticated`/`PUBLIC`
+  (keeping `service_role`) and enables RLS on `case_pipeline_runs` with an
+  owner-read policy; the table's grants are tightened in
+  `20261015_redaction_tables_rls_grants.sql`. **Both must be applied only
+  after the Lambdas are redeployed**, or every pipeline run fails with
+  "permission denied for function pipeline_*".
 - **A live Supabase service-role JWT is committed in plaintext** in
   `main/supabase/migrations/20260801155807_remote_schema.sql` (lines 585,
   589, 593, inside three commented-out notification triggers), targeting

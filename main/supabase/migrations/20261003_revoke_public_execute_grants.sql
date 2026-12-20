@@ -33,6 +33,9 @@
 -- the anon key (20260918_case_pipeline_runs.sql:994-999). Revoking them
 -- requires moving those Lambdas onto a server key first (pre-launch plan
 -- phases 4-5) -- doing it here would break the document pipeline.
+-- (Done as issue #90: those Lambdas now read SUPABASE_SERVICE_ROLE_KEY and
+-- 20261209_issue90_pipeline_rpcs_service_role.sql revokes pipeline_* from
+-- PUBLIC/anon/authenticated.)
 --
 -- Trigger functions (section 4) are revoked too. An RPC call to one fails
 -- anyway ("trigger functions can only be called as triggers"), so this is

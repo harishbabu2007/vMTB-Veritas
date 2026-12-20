@@ -76,9 +76,11 @@ SUMMARY_OUTPUT_SCHEMA = {
 INPUT_PRICE_PER_1K_TOKENS = 0.00053
 OUTPUT_PRICE_PER_1K_TOKENS = 0.00266
 
-# Supabase Configuration
+# Supabase Configuration — service-role key (issue #90): this Lambda has no
+# user JWT, and with the pipeline_* RPCs and the case tables locked down the
+# anon key can no longer reach them.
 SUPABASE_URL = os.getenv("SUPABASE_URL")
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 
 # ============================================================================
 # Clients
@@ -91,7 +93,15 @@ boto_config = Config(
 
 s3 = boto3.client("s3")
 bedrock = boto3.client("bedrock-runtime", config=boto_config)  # region: the Lambda's own
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+
+# Fail loudly at cold start, like VMTB-GET-REPORTS (issue #90): every read
+# and write below goes through this client, so a missing service-role key
+# must break the invocation rather than degrade it silently.
+if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+    raise RuntimeError(
+        "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured on this Lambda"
+    )
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
 # ============================================================================
 # State Definition

@@ -32,9 +32,12 @@ VISUAL_PII_CATEGORIES = {
 PROMPT_PREFIX = "prompts/"
 VISUAL_PII_PROMPT_FILE = "visual_pii_prompt.txt"
 
-# Supabase config
+# Supabase config — service-role key (issue #90). This Lambda has no user
+# JWT, and once the pipeline_* RPCs and the case tables are locked down the
+# anon key can no longer reach them, so every read/write below authenticates
+# as the service role (RLS is bypassed for it).
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
-SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY")
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
 
 # =========================
 # CLIENTS
@@ -63,21 +66,22 @@ except Exception as e:
     print(f"[{datetime.utcnow().isoformat()}] WARNING: Failed to load {VISUAL_PII_PROMPT_FILE} "
           f"from S3 — visual PII detection will be skipped: {str(e)}")
 
-# Initialize Supabase client
+# Initialize Supabase client. Whether it succeeded is checked at the top of
+# lambda_handler (fail loudly, like VMTB-GET-REPORTS) rather than here, so
+# this module stays importable for the unit tests without live env vars.
 supabase: Client = None
-if SUPABASE_URL and SUPABASE_ANON_KEY:
+if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY:
     try:
-        supabase = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+        supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
         print(f"[{datetime.utcnow().isoformat()}] Supabase client initialized successfully")
     except Exception as e:
         print(f"[{datetime.utcnow().isoformat()}] WARNING: Failed to initialize Supabase client: {str(e)}")
 
 # Manual anonymization editor (case_document_redactions/_versions/_retention)
-# writes through this SAME anon-key client, not a separate service-role one
-# — RLS is deliberately left off on those 3 tables for now (this feature has
-# no real users yet); see docs/LEGACY_AND_KNOWN_ISSUES.md and
-# main/supabase/migrations_deferred/ for the tracked follow-up that will
-# require switching this to a real service-role client once RLS is enabled.
+# writes through this same service-role client — RLS is enabled on those
+# 3 tables with writes restricted to the service role (issue #90, see
+# main/supabase/migrations/20261015_redaction_tables_rls_grants.sql), so the
+# anon key could no longer persist any of it.
 
 # =========================
 # LOGGING
@@ -874,7 +878,15 @@ def lambda_handler(event, context):
     log("=" * 80)
     log("ANONYMIZATION LAMBDA STARTED")
     log("=" * 80)
-    
+
+    # Fail loudly, like VMTB-GET-REPORTS (issue #90): every database read
+    # and write below goes through this client, so a missing service-role
+    # key must abort the invocation instead of skipping work silently.
+    if not supabase:
+        raise RuntimeError(
+            "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are not configured on this Lambda"
+        )
+
     try:
         # Get request_id
         body = json.loads(event["body"])

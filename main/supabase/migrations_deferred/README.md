@@ -21,15 +21,9 @@ triggers actually applying it.
 
 ## Contents
 
-- `lock_down_manual_redaction_tables.sql` — enables RLS on
-  `case_document_redactions`, `case_document_versions`,
-  `case_document_retention` (added in
-  `../migrations/20260914_manual_redaction_editor.sql`) and restricts
-  writes to the service role only. Deferred because this feature has no
-  real users yet; apply before onboarding real users to the manual
-  anonymization editor. Requires `SUPABASE_SERVICE_ROLE_KEY` to be set as
-  an env var on `VMTB-OCR2ANO-V2` and `VMTB-APPLY-REDACTION-CHANGES-V2`
-  first (and those two Lambdas' code switched from the anon-key client to
-  a service-role client for their writes to these three tables) — this
-  migration alone is not sufficient on its own, it will just break those
-  Lambdas' writes if applied without that code change.
+- _(empty — `lock_down_manual_redaction_tables.sql` was folded into
+  `../migrations/20261015_redaction_tables_rls_grants.sql` and
+  `../migrations/20261209_issue90_pipeline_rpcs_service_role.sql` when the
+  prerequisite landed: the three document Lambdas moved to
+  `SUPABASE_SERVICE_ROLE_KEY`, issue #90. Its case_pipeline_runs owner-read
+  policy lives in the 20261209 file.)_

@@ -36,13 +36,18 @@
 -- read — pending for > 2 min (never started) or running with no progress for
 -- > 30 min — marking them failed so the user sees a Retry.
 --
--- Security: RLS stays OFF on these tables, matching this schema's baseline
--- (see docs/LEGACY_AND_KNOWN_ISSUES.md). The user-facing functions check
--- auth.uid() ownership; the pipeline_* functions are called by Lambdas with
--- the anon key and so are callable by any client, exactly like the direct
--- table writes RLS-off already allows. The guarantees here are against
--- races between legitimate code paths, not a hostile client; that needs the
--- deferred lock-down in migrations_deferred/.
+-- Security (as written): RLS was OFF on these tables, matching this
+-- schema's baseline (see docs/LEGACY_AND_KNOWN_ISSUES.md). The user-facing
+-- functions check auth.uid() ownership; the pipeline_* functions were
+-- called by Lambdas with the anon key and so were callable by any client,
+-- exactly like the direct table writes RLS-off already allows. The
+-- guarantees here are against races between legitimate code paths, not a
+-- hostile client. Issue #90 closes that gap: the document Lambdas moved to
+-- SUPABASE_SERVICE_ROLE_KEY, 20261015_redaction_tables_rls_grants.sql
+-- enables RLS on case_pipeline_runs, and
+-- 20261209_issue90_pipeline_rpcs_service_role.sql adds its owner-read
+-- policy and revokes pipeline_* from anon/authenticated/PUBLIC — apply
+-- both only after those Lambdas are redeployed.
 --
 -- Supersedes 20260917_document_edit_sessions.sql, which was never applied.
 
