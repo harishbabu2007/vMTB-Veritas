@@ -24,10 +24,10 @@ Run:
     pip install "boto3>=1.40"          # needs Converse outputConfig support
     export AWS_ACCESS_KEY_ID=...
     export AWS_SECRET_ACCESS_KEY=...
-    export AWS_REGION=us-east-1        # or whatever region hosts the models
+    export AWS_REGION=ap-south-1       # the models live in ap-south-1
     python3 scripts/probe_prompt_injection_bedrock.py
 
-Env overrides: TEXT_MODEL_ID (default qwen.qwen3-235b-a22b-2507-v1:0).
+Env overrides: TEXT_MODEL_ID (default qwen.qwen3-235b-a22b-2507-v1:0), AWS_REGION.
 
 Exit codes: 0 = all pass, 1 = at least one failure, 2 = setup problem
 (missing boto3 or credentials).
@@ -296,7 +296,10 @@ def main() -> int:
     print(f"{name:<34} {'PASS' if ok else 'FAIL':<5} {results[-1][2]}")
 
     passed = sum(1 for _, ok, _ in results if ok)
-    print(f"\n{passed}/{len(results)} passed  (model: {TEXT_MODEL_ID})")
+    print(
+        f"\n{passed}/{len(results)} passed  "
+        f"(model: {TEXT_MODEL_ID}, region: {bedrock.meta.region_name})"
+    )
     return 0 if passed == len(results) else 1
 
 

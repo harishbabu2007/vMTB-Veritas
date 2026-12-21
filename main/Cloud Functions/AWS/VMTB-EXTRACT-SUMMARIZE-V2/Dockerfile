@@ -28,6 +28,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY s3_keys.py ${LAMBDA_TASK_ROOT}/
 COPY document_listing.py ${LAMBDA_TASK_ROOT}/
 COPY redaction_core.py ${LAMBDA_TASK_ROOT}/
+COPY prompt_security.py ${LAMBDA_TASK_ROOT}/
 COPY lambda_function.py ${LAMBDA_TASK_ROOT}/
 
 # Set the CMD to your handler

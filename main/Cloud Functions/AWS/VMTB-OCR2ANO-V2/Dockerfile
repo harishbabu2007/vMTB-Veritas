@@ -24,6 +24,8 @@ RUN pip install -r requirements.txt
 
 COPY s3_keys.py .
 COPY redaction_core.py .
+COPY prompt_security.py .
+COPY pii_prompt.py .
 COPY lambda_function.py .
 
 CMD ["lambda_function.lambda_handler"]

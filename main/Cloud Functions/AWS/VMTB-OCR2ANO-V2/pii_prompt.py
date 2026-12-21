@@ -49,3 +49,37 @@ If no PII found, return: []
 {body}
 ===== END UNTRUSTED OCR TEXT id={marker_id} =====
 """
+
+
+def marker_like_entity_ids(entities) -> list:
+    """Ids of entities whose text is entirely marker-like.
+
+    Those lines are stripped before the prompt is built, so the model never
+    sees them and can never return them — which would leave whatever was on
+    that line unredacted on the page. Callers must force-redact these ids as
+    FULL instead of silently skipping them (PR #105 review).
+    """
+    ids = []
+    for entity in entities:
+        text = str(entity.get("text", ""))
+        if text.strip() and not strip_marker_lines(text).strip():
+            ids.append(entity["id"])
+    return ids
+
+
+def force_full_for_stripped(entities, results) -> list:
+    """Append a FULL detection for every entity that was stripped from the prompt.
+
+    Redacting the whole entity box is the safe default: we cannot classify a
+    line the model never saw, so we must not leave it on the page either.
+    Ids the model did classify are left untouched.
+    """
+    forced_ids = marker_like_entity_ids(entities)
+    if not forced_ids:
+        return results
+    flagged = {item.get("id") for item in results if isinstance(item, dict)}
+    return results + [
+        {"id": entity_id, "pii_type": "FULL"}
+        for entity_id in forced_ids
+        if entity_id not in flagged
+    ]

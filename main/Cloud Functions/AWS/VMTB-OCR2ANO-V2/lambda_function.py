@@ -353,7 +353,7 @@ def call_llm(entities, max_retries=2):
                     log(f"    WARNING: LLM returned non-list (attempt {attempt + 1})")
                     if attempt < max_retries - 1:
                         continue
-                    return []
+                    return pii_prompt.force_full_for_stripped(entities, [])
                 
                 # Validate each item
                 validated = []
@@ -361,7 +361,7 @@ def call_llm(entities, max_retries=2):
                     if isinstance(item, dict) and "id" in item and "pii_type" in item:
                         validated.append(item)
                 
-                return validated
+                return pii_prompt.force_full_for_stripped(entities, validated)
                 
             except json.JSONDecodeError as e:
                 log(f"    JSON parse error (attempt {attempt + 1}): {str(e)}")
@@ -374,7 +374,7 @@ def call_llm(entities, max_retries=2):
                         result = json.loads(fixed_text)
                         if isinstance(result, list):
                             log(f"    Successfully fixed JSON!")
-                            return result
+                            return pii_prompt.force_full_for_stripped(entities, result)
                     except:
                         pass
                 
@@ -382,16 +382,16 @@ def call_llm(entities, max_retries=2):
                     continue
                 else:
                     log(f"    All parse attempts failed")
-                    return []
+                    return pii_prompt.force_full_for_stripped(entities, [])
         
         except Exception as e:
             log(f"    LLM API error (attempt {attempt + 1}): {str(e)}")
             if attempt < max_retries - 1:
                 continue
             else:
-                return []
+                return pii_prompt.force_full_for_stripped(entities, [])
     
-    return []
+    return pii_prompt.force_full_for_stripped(entities, [])
 
 def fix_json_string(text):
     """Attempt to fix common JSON issues"""
